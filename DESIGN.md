@@ -14,22 +14,26 @@ Line references below point into that checkout and will drift with SDK updates.
 | D1 | Proxy built on **typed SDK sessions**: front end is an `mcp.Server`, back end an `mcp.Client`, joined by forwarding middleware. |
 | D2 | The **inspector API is SDK-independent** (neutral types), so plugins survive SDK changes or a later switch to a raw relay. |
 | D3 | **One back-end stdio process per front-end session.** |
-| D4 | Single back end now; **multiple back ends routed by HTTP path** must remain possible. Aggregation is not planned. |
+| D4 | Single back end now; **multiple back ends routed by HTTP path** must remain possible. A **namespaced aggregation** of several back ends behind one endpoint is kept as a **configurable route mode** (D23; default to be decided later). With path routing the proxy appears to clients as **independent MCP servers**, one MCP endpoint per path (own `initialize`/`server/discover`, serverInfo, capabilities, sessions, back-end processes; no name prefixing). Internally there is one listener, TLS configuration and inspector chain (`ConnInfo.Route`). |
 | D5 | The inspector sees **all directions**: C→S requests, S→C responses, S→C requests, notifications in both directions. |
 | D6 | HTTP front end: **TLS on** and **OAuth2 on** by default; each can be disabled for debugging. |
 | D7 | Authorization: only **APIs** for token verification / key management now; implementation later. |
 | D8 | Code lives in `./secproxy` as its own Go module, depending on the SDK via its normal module path. |
-| D9 | Handling of differing protocol versions between client and back end is **deferred**. |
+| D9 | ~~Deferred~~ → for single-back-end routes resolved by **end-to-end version negotiation** (D21); version *matching* is only kept for aggregated routes (D23). |
 | D10 | **One `mcp.Server` instance per front session** — never shared between clients, to avoid leaking server-side state/resources. Its tool/prompt/resource set mirrors the session's back end (resolves G3, see §4.6). |
 | D11 | Clients that negotiated **`2026-07-28` are served stateless/sessionless** (HTTP sessions are a transport artefact; stdio "sessions" are the process lifetime). Older versions are served stateful. Both on the same endpoint (resolves G8, see §4.7). |
 | D12 | For stateless clients: **one back-end process per HTTP request**. Back-end processes are never shared between connections/clients — not even between client instances of the same user (claims, and hence future claim-based filtering, may differ per client instance). |
 | D13 | Older-protocol clients: one back-end process per HTTP **session**; requests that resume an existing session (`Mcp-Session-Id`) reuse it, everything else gets a new process. |
-| D14 | Stateless front request + possibly stateful back end: **`roots`, `sampling`, `elicitation` are not advertised** to the back end. Emulating stateful S→C exchanges is future work (§4.7.4). |
+| D14 | *(With D21 this case cannot arise on single-back-end routes; it remains relevant for aggregated routes, D23.)* Stateless front request + possibly stateful back end: **`roots`, `sampling`, `elicitation` are not advertised** to the back end. Emulating stateful S→C exchanges is future work (§4.7.4). |
 | D15 | **Every token is validated individually**, and nothing is ever sent on a stream whose token has expired (§6.1). |
 | D16 | Long-running requests and SSE/listen streams cannot be refreshed: they are **closed right before their own token expires**, final messages are sent while the token is still valid, and pending back-end calls are **cancelled**. |
 | D17 | Older-protocol sessions: a request with a **refreshed token updates the session lifetime**; without refresh in time the session is terminated, the back end is closed, and further requests get **404**. |
 | D18 | Listen streams are ended with the spec's **graceful closure** (`resultType: "complete"`) before the token expires. |
 | D19 | Protocol ≤ `2025-11-25` without an existing session: **only `initialize` is accepted**; any other request, notification, `ping` or GET is rejected at the HTTP level before a session or back-end process is created (§4.7.1, G12). |
+| D20 | **Each route/path is a separate OAuth 2.0 protected resource**: own RFC 9728 metadata at `/.well-known/oauth-protected-resource/<path>`, own resource identifier (the route's canonical URI), and tokens must contain that resource in their audience (RFC 8707). A token for one path is rejected with 401 on another (§6). |
+| D21 | **End-to-end protocol version negotiation** on single-back-end routes: the proxy is *not* in the version-matching business. Both legs always use the same version; the versions offered to the client are the intersection of (SDK-supported) ∩ (proxy-allowed, D22) ∩ (back-end-supported). If client and back end cannot agree, they cannot talk (§4.8). |
+| D22 | The proxy **filters out protocol versions it does not understand itself** (configured allow-list, also bounded by the SDK), independent of what client and back end support. |
+| D23 | **Aggregated route mode** (namespaced tools/prompts/resources of several back ends behind one endpoint) is a configurable option; for this mode the concept of **version matching** between the client-facing version and differing back-end versions is kept alive. Default and details to be decided later. |
 
 Terminology: *client* = the MCP client connecting to the proxy; *back end* = the MCP server
 process the proxy spawns; *front session* = `*mcp.ServerSession` facing the client; *back session* =
@@ -366,6 +370,59 @@ instance identity and authorization-derived data, plus an expiry. The client's r
 answer is delivered to the back end. This requires the back end to outlive a single HTTP request
 while a call is parked, which conflicts with §4.7.2 and must be designed together with it.
 The SDK only bridges the opposite direction (`serverMultiRoundTripMiddleware`, `mcp/mrtr.go:115`).
+With D21 this is only relevant for aggregated routes (D23).
+
+### 4.8 Protocol version negotiation (D21–D23)
+
+#### 4.8.1 Single-back-end routes: end-to-end
+
+Per route the proxy maintains `offered = SDK-supported ∩ allowed (D22) ∩ backendSupported`.
+
+- **Front servers** of the route (per-session for older protocols, per-request for stateless) are
+  created with `ServerOptions.SupportedProtocolVersions = offered`. The SDK then validates the
+  `MCP-Protocol-Version` header (`streamable.go:412`), answers `server/discover` with the offered
+  list, and rejects unsupported new-protocol versions with `CodeUnsupportedProtocolVersion`
+  carrying the supported list; conforming clients fall back (e.g. to the `initialize` handshake if
+  the back end lacks `2026-07-28`). The proxy itself never translates between versions.
+- **Older protocols (`initialize`)**: the dispatcher already peeks at the session-less
+  `initialize` (D19) and reads the client's requested version `V`. The back end is started and
+  connected with `ClientSessionOptions{ProtocolVersion: V}` (`mcp/client.go:251`); it answers
+  `V′`. The session's front server is then created with `SupportedProtocolVersions = [V′]` and
+  the back end's capabilities, so the SDK answers the client's `initialize` with `V′`
+  (`negotiatedVersion`). Both legs speak `V′`. This also replaces the capability rewrite of G4,
+  and the back client's capabilities are taken directly from the peeked `initialize` (G5).
+- **Stateless (`2026-07-28`)**: the per-request back end is connected with the request's
+  version; since `offered` only contains versions the back end supports, both legs agree.
+- **No agreement**: the SDK's standard rejection is returned to the client (HTTP 400 for an
+  unsupported `MCP-Protocol-Version` header on older protocols; `CodeUnsupportedProtocolVersion`
+  on the new one). No fallback, no emulation.
+
+#### 4.8.2 Probing back-end versions
+
+`backendSupported` is learned by probing, per route:
+
+| Trigger | Action |
+|---|---|
+| Proxy start-up | Probe every route before accepting traffic on it. |
+| Unexpected version | A back end answers with a version not in `backendSupported` (or rejects one that is): finish/reject the current request per D21, mark the route for re-probing. |
+| `SIGHUP` | Re-probe all routes (and reload configuration). Existing sessions keep their negotiated version; new sessions/requests use the new result. |
+
+Probe procedure (one short-lived back-end process per step, no client data involved):
+1. Connect with the newest allowed version ≥ `2026-07-28`: the SDK client issues
+   `server/discover`; if supported, the result lists all supported versions.
+2. Otherwise (or additionally for the legacy versions): one `initialize` per allowed legacy
+   version, newest first; a version is supported if the back end echoes it.
+
+A route whose probe fails (process does not start, no common version) is not served (requests
+fail with 503) and is re-probed on the next trigger. Probe results and changes are logged and
+reported to the inspector (optional hook).
+
+#### 4.8.3 Aggregated routes (D23)
+
+Several back ends behind one endpoint with namespaced tools/prompts/resources. There is no
+single back end to negotiate with, so the client-facing version may differ from the back-end
+versions; version *matching* (and D14 / §4.7.4) applies here. Design and the default route mode
+are to be decided later.
 
 ---
 
@@ -503,7 +560,10 @@ type RevocationChecker interface {
 // (UserID enables the SDK's session-hijacking protection).
 func Middleware(v TokenVerifier, opts Options) func(http.Handler) http.Handler
 
+// Options are per route (D20); Middleware is instantiated once per route so
+// that WWW-Authenticate points to that route's metadata.
 type Options struct {
+    Resource            string        // canonical URI of the route, e.g. https://proxy.example/mcp/fs
     ResourceMetadataURL string        // advertised in WWW-Authenticate
     RequiredScopes      []string
     ClockSkew           time.Duration
@@ -514,8 +574,24 @@ type Options struct {
 func FromTokenInfo(ti *auth.TokenInfo) *Info
 ```
 
-The HTTP front end additionally serves RFC 9728 protected-resource metadata at
-`/.well-known/oauth-protected-resource[/<route>]` via `auth.ProtectedResourceMetadataHandler`.
+The HTTP front end serves RFC 9728 protected-resource metadata per route at
+`/.well-known/oauth-protected-resource/<route path>` via `auth.ProtectedResourceMetadataHandler`,
+with `resource` set to the route's canonical URI.
+
+**Audience check (D20).** After `TokenVerifier.Verify`, the middleware rejects (401) any token
+whose `aud` does not contain the route's `Resource`. This is a MUST of the MCP authorization spec
+("MCP servers MUST only accept tokens specifically intended for themselves"), and it keeps tokens
+for one path from being used on another.
+
+**Note on token refresh and `resource`.** The MCP authorization spec (2025-11-25, "Resource
+Parameter Implementation") requires clients to send `resource` in *all* token requests,
+refreshes included, "regardless of whether authorization servers support it". Plain OAuth 2.1 /
+RFC 8707 make the parameter optional; without it the authorization server picks the audience by
+policy (typically that of the original grant). `golang.org/x/oauth2` refreshes with only
+`grant_type` and `refresh_token` (`vendor/golang.org/x/oauth2/oauth2.go:279`), and the go-sdk
+client uses that refresher unchanged (`auth/authorization_code.go:677`; an application can work
+around it via `NewTokenSource`). go-sdk based *clients* are therefore not MCP-compliant on
+refresh. The proxy does not relax its check: refreshed tokens without the route's audience get 401.
 
 Every HTTP request (POST, GET, DELETE) is verified individually by the middleware; token
 lifetime enforcement for long-lived streams and sessions is described in §6.1.
@@ -592,17 +668,22 @@ tls:
   min_version: "1.3"
 auth:
   enabled: true            # --insecure-no-auth disables (debug only, loud warning)
-  resource_metadata_url: https://proxy.example/.well-known/oauth-protected-resource
-  required_scopes: [mcp]
   close_margin: 5s         # streams/sessions close this long before token exp (§6.1)
+  # issuer / key provider settings are global; resource settings are per route (D20)
 http:
   session_timeout: 30m
   max_request_body: 4MiB
   localhost_rebinding_protection: true
+  # D22: versions the proxy understands; intersected with SDK and probed back-end versions
   supported_protocol_versions: ["2026-07-28", "2025-11-25", "2025-06-18"]
 routes:                    # one entry = single-backend mode
   - name: default
     path: /mcp
+    mode: single           # single (end-to-end versions, D21) | aggregate (D23, later)
+    auth:
+      resource: https://proxy.example/mcp      # canonical URI, required in token aud
+      resource_metadata_url: https://proxy.example/.well-known/oauth-protected-resource/mcp
+      required_scopes: [mcp]
     backend:
       type: stdio
       command: /usr/bin/some-mcp-server
@@ -667,3 +748,11 @@ proposed as an additional safety net.
     Management item 2: requests without a session ID other than initialization) is proposed;
     alternatively 404 to push clients into re-initialization. Optional JSON-RPC error body
     without `id`?
+14. **Refresh without `resource`** (§6): report the go-sdk client's non-compliant refresh
+    (no `resource` parameter) upstream, and/or document it as a known client interoperability
+    issue?
+15. **Aggregated route mode** (D23): default mode, namespacing scheme, version matching rules,
+    and how claim-based filtering applies across back ends.
+16. **Probing side effects** (§4.8.2): probes start real back-end processes without a client
+    identity — acceptable for all back ends, or is a per-route static `protocol_versions` override
+    needed for back ends with expensive or side-effecting start-up?
