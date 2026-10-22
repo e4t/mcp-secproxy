@@ -22,7 +22,7 @@ Line references below point into that checkout and will drift with SDK updates.
 | D9 | ~~Deferred~~ → for single-back-end routes resolved by **end-to-end version negotiation** (D21); version *matching* is only kept for aggregated routes (D23). |
 | D10 | **One `mcp.Server` instance per front session** — never shared between clients, to avoid leaking server-side state/resources. Its tool/prompt/resource set mirrors the session's back end (resolves G3, see §4.6). |
 | D11 | Clients that negotiated **`2026-07-28` are served stateless/sessionless** (HTTP sessions are a transport artefact; stdio "sessions" are the process lifetime). Older versions are served stateful. Both on the same endpoint (resolves G8, see §4.7). |
-| D12 | For stateless clients: **one back-end process per HTTP request**. Back-end processes are never shared between connections/clients — not even between client instances of the same user (claims, and hence future claim-based filtering, may differ per client instance). |
+| D12 | For stateless clients: **one back-end process per HTTP (TCP/TLS) connection** — as long as the client keeps the connection open it is treated as one *client-side* session. When the connection closes (client, network failure or idle timeout) the back end is terminated **immediately**, since stateless clients cannot reconnect/resume. Back-end processes are never shared between connections/clients — not even between client instances of the same user (claims may differ per client instance). |
 | D13 | Older-protocol clients: one back-end process per HTTP **session**; requests that resume an existing session (`Mcp-Session-Id`) reuse it, everything else gets a new process. |
 | D14 | *(With D21 this case cannot arise on single-back-end routes; it remains relevant for aggregated routes, D23.)* Stateless front request + possibly stateful back end: **`roots`, `sampling`, `elicitation` are not advertised** to the back end. Emulating stateful S→C exchanges is future work (§4.7.4). |
 | D15 | **Every token is validated individually**, and nothing is ever sent on a stream whose token has expired (§6.1). |
@@ -36,7 +36,7 @@ Line references below point into that checkout and will drift with SDK updates.
 | D23 | **Aggregated route mode** (namespaced tools/prompts/resources of several back ends behind one endpoint) is a configurable option; for this mode the concept of **version matching** between the client-facing version and differing back-end versions is kept alive. Default and details to be decided later. |
 | D24 | **One YAML configuration file per back-end MCP server** (deployment unit), in a configuration directory; a separate main file holds global settings (listen, TLS, auth issuer/keys, inspector, aggregated routes). `SIGHUP` reloads the directory (§7). |
 | D25 | Each back end has a **namespace** that is used both as its **path segment** (`/mcp/<namespace>`) and as its **tool/prompt prefix** in aggregated routes. Set in the back end's config file; **default: the MCP server name** (`serverInfo.name` from the probe). |
-| D26 | **All back ends are probed at start-up** (versions *and* catalog: tools, prompts, resources, resource templates); results are cached per back end. Lazy probing for expensive back ends is a possible later per-back-end option (§4.8.2). |
+| D26 | **All back ends are probed at start-up** (versions *and* catalog: tools, prompts, resources, resource templates); results are cached per back end. Lazy probing for expensive back ends is a possible later per-back-end option (§4.8.2). The cache is **invalidated and the back end re-probed** when a `*/list_changed` notification from that back end is seen, and optionally when a configured **cache lifetime** expires. Stateless list requests and `server/discover` are **answered from the cache** (§4.8.2a). |
 
 Terminology: *client* = the MCP client connecting to the proxy; *back end* = the MCP server
 process the proxy spawns; *front session* = `*mcp.ServerSession` facing the client; *back session* =
@@ -69,7 +69,7 @@ process the proxy spawns; *front session* = `*mcp.ServerSession` facing the clie
 | G5 | Back-end `mcp.Client` advertises client capabilities (sampling, elicitation, roots) based on its own options. | Back end would see wrong client capabilities. | Back session is created *after* the front `initialize` arrives; `ClientOptions.Capabilities` set from the front client's `InitializeParams.Capabilities`. |
 | G6 | `getServer(*http.Request)` is invoked on **every** HTTP request (`streamable.go:407`, `:716`), not only on session creation. | Must be cheap; must not spawn processes. | Back ends are spawned lazily from middleware on `initialize`, never in `getServer`. |
 | G7 | No public per-session close hook (`ServerSessionOptions.onClose` is unexported). | Need to notice front-session termination. | Goroutine per session: `ss.Wait()` → tear down back end, call `OnSessionClose`. |
-| G8 | Protocol `2026-07-28` is **sessionless** (no `initialize`, per-request `_meta` protocol version, `server/discover`; `mcp/server.go:2004ff`). | "One process per session" (D3) has no natural session boundary for new-protocol clients, esp. with `Stateless: true`. | **Decided (D11–D13):** new-protocol traffic is stateless with one back end per HTTP request. See §4.7. |
+| G8 | Protocol `2026-07-28` is **sessionless** (no `initialize`, per-request `_meta` protocol version, `server/discover`; `mcp/server.go:2004ff`). | "One process per session" (D3) has no natural session boundary for new-protocol clients, esp. with `Stateless: true`. | **Decided (D11–D13):** new-protocol traffic is stateless with one back end per HTTP connection. See §4.7. |
 | G9 | `StreamableHTTPOptions.Stateless` is per handler, not per request. A new-protocol client hitting a *stateful* handler without `Mcp-Session-Id` creates a fresh retained session per request (`serveStatefulPOST`, `streamable.go:689ff`) that lives until `SessionTimeout`. | Resource exhaustion; wrong semantics. | Version dispatcher in front of two handlers per route (§4.7). |
 | G10 | Stateless servers cannot send S→C requests. In `2026-07-28` these are replaced by multi-round-trip results (`inputRequests` + `requestState`, SEP-2322). The SDK bridges only *new handler → old client* (`serverMultiRoundTripMiddleware`, `mcp/mrtr.go:115`), not *old back end → new client*. | A pre-2026 stdio back end sending `elicitation/create`/`sampling/createMessage`/`roots/list` during a call cannot reach a stateless client. | **Decided (D14):** don't advertise these capabilities to the back end; reverse bridge is future work (§4.7.4). |
 | G11 | `Server.AddTool` **panics** on malformed input/output schemas (`mcp/server.go:318`). | A buggy or malicious back end could crash the proxy via `tools/list`. | Validate every mirrored tool before `AddTool`; reject/skip invalid ones (and report to the inspector). |
@@ -329,25 +329,44 @@ The dispatcher peeks at the body (bounded by `MaxRequestBodyBytes`) and restores
 the same way `ephemeralConnectOpts` does. Requests that carry an `Mcp-Session-Id` go to the SDK
 unchanged (unknown/closed session → 404, D17).
 
-#### 4.7.2 One back end per HTTP request (D12)
+#### 4.7.2 One back end per HTTP connection (D12)
 
-For every new-protocol HTTP request:
+A stateless client that keeps its HTTP connection open (HTTP/1.1 keep-alive or HTTP/2) is
+treated as one client-side session:
 
-1. `getServer` returns a fresh, empty `mcp.Server` (memoised per request, see §4.6).
-2. Front middleware: `Inspector.OnSessionOpen` → spawn back-end process → back client initialize
-   (with reduced client capabilities, §4.7.3) → `Inspect` request → forward → `Inspect` result.
-   No mirroring is needed: the forwarding middleware answers the single request directly, and
-   capabilities come from the back end's `InitializeResult` via `ServerOptions.Capabilities`.
-3. When the response is complete the back end is stopped and `OnSessionClose` is called.
-   Exception: a `subscriptions/listen` stream keeps its own back end for the stream's duration;
-   there the mirror of §4.6 is used so that back-end `list_changed` becomes a listen-stream event.
+1. The `http.Server`'s `ConnContext` hook attaches a per-connection record to every request on
+   that connection; the `ConnState` hook (`StateClosed`, `StateHijacked`) signals its end.
+2. Requests answerable from the catalog cache (`server/discover`, `tools/list`,
+   `prompts/list`, `resources/list`, `resources/templates/list`) are served from the cache
+   (§4.8.2a) and pass the inspector like any other response; they do not start a back end.
+3. The first request that needs a back end (e.g. `tools/call`, `resources/read`, `prompts/get`,
+   `subscriptions/listen`) starts it: `Inspector.OnSessionOpen` → spawn → back client connect
+   with the request's protocol version (D21). Later requests on the same connection reuse it;
+   concurrent HTTP/2 streams share it (the back end handles concurrent requests).
+4. `getServer` still returns a fresh `mcp.Server` per request (stateless handler, memoised per
+   request, §4.6); its forwarding middleware routes to the connection's back end.
+5. **Connection closed** (by the client, a network failure, or the server's idle timeout) →
+   cancel all in-flight forwarded calls (`notifications/cancelled` to the back end), stop the
+   back end immediately, `OnSessionClose`. There is nothing to resume for stateless clients.
+6. Token rules (§6.1) apply per request/stream as before; the connection's back end is also
+   stopped when the inspector terminates the session.
 
-Inspector `SessionContext` for stateless traffic: `ID()` is a proxy-generated request ID;
-`OnSessionOpen/OnSessionClose` bracket the back-end process lifetime, so the inspector controls
-lifetime the same way in both modes. `Terminate` stops the back end and fails the request.
+Inspector `SessionContext` for stateless traffic: `ID()` is a proxy-generated connection ID;
+`OnSessionOpen/OnSessionClose` bracket the back-end process lifetime.
 
-Cost: process start-up + initialize per request. Accepted for now (strongest isolation, no state
-reuse between requests, claims may differ per request — see §6).
+**Connection = client is an assumption with caveats:**
+- An intermediary (reverse proxy, load balancer, TLS terminator) may pool connections, so
+  requests of *different* clients can arrive on one TCP connection.
+- Even for direct connections, each request carries its own token.
+
+Proposed mitigation (open question 19): bind the connection's back end to the client identity of
+the first request that started it (`iss`, `sub`, `client_id`, §6). A request on the same
+connection with a different identity does not reuse that back end. Two client instances of the
+same user behind a pooling intermediary would still share a back end; deployments with such
+intermediaries should be documented (or configured) accordingly.
+
+Cost: process start-up per connection instead of per request; requests on one connection share
+back-end state.
 
 #### 4.7.3 Client capabilities towards the back end
 
@@ -360,8 +379,8 @@ request that arrives anyway is rejected with a JSON-RPC error (and reported to t
 If the back end itself negotiates `2026-07-28`, it may return multi-round-trip `inputRequests`
 (elicitation). These are passed through (back client created with
 `MultiRoundTripOptions{Disabled: true}`) and inspected in both directions. Caveat: the client's
-retry is a new HTTP request and hence reaches a *new* back-end process; this works only for back
-ends that encode their continuation in `requestState` (as the stateless protocol intends).
+retry reaches the same back-end process only if it arrives on the same HTTP connection (§4.7.2);
+back ends should encode their continuation in `requestState` (as the stateless protocol intends).
 
 #### 4.7.4 Future work: emulating a stateful back end for stateless clients (G10)
 
@@ -370,8 +389,9 @@ Kept open, not part of the first version. Idea: when a pre-2026 back end issues 
 client with a `requestState` that is a signature/MAC over the previous request, the client
 instance identity and authorization-derived data, plus an expiry. The client's retry with
 `inputResponses` is matched to the parked back-end call by verifying that signature, then the
-answer is delivered to the back end. This requires the back end to outlive a single HTTP request
-while a call is parked, which conflicts with §4.7.2 and must be designed together with it.
+answer is delivered to the back end. This requires the back end to outlive the HTTP request while a call is parked; with
+per-connection back ends (§4.7.2) that holds only if the retry uses the same connection, so this
+must be designed together with §4.7.2.
 The SDK only bridges the opposite direction (`serverMultiRoundTripMiddleware`, `mcp/mrtr.go:115`).
 With D21 this is only relevant for aggregated routes (D23).
 
@@ -394,8 +414,8 @@ Per route the proxy maintains `offered = SDK-supported ∩ allowed (D22) ∩ bac
   the back end's capabilities, so the SDK answers the client's `initialize` with `V′`
   (`negotiatedVersion`). Both legs speak `V′`. This also replaces the capability rewrite of G4,
   and the back client's capabilities are taken directly from the peeked `initialize` (G5).
-- **Stateless (`2026-07-28`)**: the per-request back end is connected with the request's
-  version; since `offered` only contains versions the back end supports, both legs agree.
+- **Stateless (`2026-07-28`)**: the per-connection back end is connected with the version of the
+  request that starts it; since `offered` only contains versions the back end supports, both legs agree.
 - **No agreement**: the SDK's standard rejection is returned to the client (HTTP 400 for an
   unsupported `MCP-Protocol-Version` header on older protocols; `CodeUnsupportedProtocolVersion`
   on the new one). No fallback, no emulation.
@@ -429,8 +449,21 @@ reported to the inspector (optional hook).
 #### 4.8.2a Catalog cache (D26)
 
 The probe result is cached per back end (and per negotiated version, since a catalog may differ
-between versions). It is refreshed on every re-probe trigger and when any session of that back
-end observes `*/list_changed`. Uses:
+between versions).
+
+**Invalidation and re-probing:**
+
+| Trigger | Action |
+|---|---|
+| `notifications/{tools,prompts,resources}/list_changed` seen from any session/connection of that back end | Invalidate the cache entry and re-probe the catalog with a fresh probe process. Most relevant for stateful (older-protocol) sessions; possible in stateless mode too, since a back end can keep state outside the MCP protocol. Re-probes are debounced, so a burst of notifications from many sessions triggers one probe. |
+| `cache_ttl` expired (optional, per back end) | Re-probe around the expiry time, for back ends whose lists are not stable. |
+| Re-probe triggers of §4.8.2 (start-up, unexpected version, `SIGHUP`) | Full probe, versions and catalog. |
+
+While a re-probe is running the old entry keeps being served; it is replaced atomically when the
+probe completes. If the probe fails, the old entry is kept and marked stale (logged, reported
+to the inspector).
+
+Uses:
 
 - **Validation at start-up**: tool schemas are checked once (G11); invalid tools are reported
   before any client connects.
@@ -440,8 +473,9 @@ end observes `*/list_changed`. Uses:
   security signal (tool poisoning / "rug pull"), which the inspector may deny.
 - **Aggregated routes**: the merged, namespaced list can be built from the caches without
   starting every member back end (§4.8.3).
-- **Stateless requests (option)**: `tools/list` & co. could be answered from the cache instead of
-  spawning a back end per request (§4.7.2) — see open question 17.
+- **Stateless requests**: `server/discover`, `tools/list`, `prompts/list`, `resources/list`
+  and `resources/templates/list` are answered from the cache without starting a back end
+  (§4.7.2); responses still pass the inspector.
 
 Per-session mirrors of stateful sessions (§4.6) are still populated from that session's live
 back end; the cache is the baseline, not the source of truth for a running session.
@@ -660,8 +694,8 @@ Definitions:
 | Pending request (e.g. long `tools/call`) | Cancel the forwarded back-end call: cancelling its context makes the SDK send `notifications/cancelled` to the back end (`mcp/transport.go:306ff`), giving it the chance to stop CPU-intensive work. Send a final JSON-RPC error response for the request (proposed code: proxy-specific "authorization expired"), so the client can tell this from a network drop, then end the stream. |
 | Standalone GET SSE stream (older protocols) | End the stream. The session itself is unaffected; the client reconnects with a fresh token (an `EventStore` is configured so queued messages are replayed on the new, validly authorized stream). |
 
-For stateless (2026-07-28) requests the back-end process belonging to the request is stopped
-afterwards (§4.7.2).
+For stateless (2026-07-28) traffic, ending a stream does not stop the connection's back end;
+it is stopped when the HTTP connection closes (§4.7.2).
 
 **At a session deadline** (older protocols): close the front `ServerSession` and the back-end
 session (stdin closed, then SIGTERM after `TerminateDuration`), call
@@ -741,6 +775,7 @@ namespace: fs              # D25: path segment + tool prefix; default = serverIn
 expose:
   path: true               # own endpoint at /mcp/<namespace> (single mode, D21)
 probe: eager               # eager (now) | lazy (possible later, D26)
+cache_ttl: 0               # 0 = no expiry; e.g. 15m re-probes the catalog periodically (D26)
 auth:
   resource: https://proxy.example/mcp/fs   # canonical URI, required in token aud (D20)
   resource_metadata_url: https://proxy.example/.well-known/oauth-protected-resource/mcp/fs
@@ -815,9 +850,15 @@ proposed as an additional safety net.
     claim-based filtering applies across back ends.
 16. ~~Probing side effects~~ → decided: probe all back ends at start-up; `probe: lazy` later if
     needed (D26).
-17. **Serving list requests from the catalog cache for stateless clients** (§4.8.2a): saves a
-    back-end process per `tools/list` etc., but answers from the probe snapshot rather than a live
-    back end. Wanted?
+17. ~~Serving list requests from the cache~~ → decided: yes, with invalidation on
+    `*/list_changed` and optional `cache_ttl` (D26, §4.8.2a).
 18. ~~Namespace default~~ → decided: if the default `serverInfo.name` is invalid as a path segment
     or tool prefix, or collides with another namespace, the back end is not loaded until
     `namespace` is set explicitly in its config file (D25).
+19. **Per-connection back ends and client identity** (D12, §4.7.2): bind a connection's back end
+    to the identity (`iss`, `sub`, `client_id`) of the request that started it, so that a request
+    with a different identity on the same connection (e.g. via a pooling intermediary) does not
+    reuse it? What should happen then: a separate back end for that identity on the connection,
+    or rejecting the request?
+20. **Idle timeout for stateless connections**: `http.Server.IdleTimeout` now also bounds
+    back-end lifetime. Default value?
