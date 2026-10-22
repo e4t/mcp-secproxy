@@ -29,6 +29,7 @@ Line references below point into that checkout and will drift with SDK updates.
 | D16 | Long-running requests and SSE/listen streams cannot be refreshed: they are **closed right before their own token expires**, final messages are sent while the token is still valid, and pending back-end calls are **cancelled**. |
 | D17 | Older-protocol sessions: a request with a **refreshed token updates the session lifetime**; without refresh in time the session is terminated, the back end is closed, and further requests get **404**. |
 | D18 | Listen streams are ended with the spec's **graceful closure** (`resultType: "complete"`) before the token expires. |
+| D19 | Protocol ≤ `2025-11-25` without an existing session: **only `initialize` is accepted**; any other request, notification, `ping` or GET is rejected at the HTTP level before a session or back-end process is created (§4.7.1, G12). |
 
 Terminology: *client* = the MCP client connecting to the proxy; *back end* = the MCP server
 process the proxy spawns; *front session* = `*mcp.ServerSession` facing the client; *back session* =
@@ -65,8 +66,9 @@ process the proxy spawns; *front session* = `*mcp.ServerSession` facing the clie
 | G9 | `StreamableHTTPOptions.Stateless` is per handler, not per request. A new-protocol client hitting a *stateful* handler without `Mcp-Session-Id` creates a fresh retained session per request (`serveStatefulPOST`, `streamable.go:689ff`) that lives until `SessionTimeout`. | Resource exhaustion; wrong semantics. | Version dispatcher in front of two handlers per route (§4.7). |
 | G10 | Stateless servers cannot send S→C requests. In `2026-07-28` these are replaced by multi-round-trip results (`inputRequests` + `requestState`, SEP-2322). The SDK bridges only *new handler → old client* (`serverMultiRoundTripMiddleware`, `mcp/mrtr.go:115`), not *old back end → new client*. | A pre-2026 stdio back end sending `elicitation/create`/`sampling/createMessage`/`roots/list` during a call cannot reach a stateless client. | **Decided (D14):** don't advertise these capabilities to the back end; reverse bridge is future work (§4.7.4). |
 | G11 | `Server.AddTool` **panics** on malformed input/output schemas (`mcp/server.go:318`). | A buggy or malicious back end could crash the proxy via `tools/list`. | Validate every mirrored tool before `AddTool`; reject/skip invalid ones (and report to the inspector). |
+| G12 | Requests before `initialize` (protocol ≤ 2025-11-25, no `Mcp-Session-Id`). Verified behaviour: **GET** → 400 without session ID, 404 for unknown/closed session, 403 on user mismatch (`serveStatefulGET`, `streamable.go:647`; `lookupSession`, :627); stateless GET → 405. **POST** of a non-`initialize` call → a new session is created, the legacy init gate (`ServerSession.handle`, `mcp/server.go:~2063`) answers with a **JSON-RPC error inside HTTP 200**, then the uninitialized session is closed (#578). **`ping` is answered and notifications are accepted** (`checkInitialized`, `mcp/server.go:1650`, is a no-op TODO). Stateless mode **synthesizes** initialize state for old-protocol requests (`ephemeralConnectOpts`, :523). | A client could reach the proxy (and, with a naive design, spawn a back end) without initialization; rejection is not at the HTTP level. | Enforced by the proxy's dispatcher (D19, §4.7.1). |
 
-Conclusion: **the SDK is usable and covers all requirements**. G3, G8 and G10 are resolved by D10–D14;
+Conclusion: **the SDK is usable and covers all requirements**. G3, G8, G10 and G12 are resolved by D10–D14 and D19;
 G9–G11 are handled in the proxy; G1/G2 are accepted limitations of the typed approach.
 
 ---
@@ -300,6 +302,25 @@ request ─► dispatcher                                   (getServer: fresh pe
 The dispatcher sits after TLS/auth and before the SDK handlers (G9). The front-end
 `SupportedProtocolVersions` is the same for both. The stateless handler never issues an
 `Mcp-Session-Id`; the proxy never initiates a session towards new-protocol clients.
+
+**Old-protocol requests without a session (D19, G12).** For requests whose
+`MCP-Protocol-Version` is absent or ≤ `2025-11-25` and that carry no `Mcp-Session-Id`, the
+dispatcher only lets a single-message POST whose method is `initialize` through to the stateful
+handler. Everything else is rejected at the HTTP level **before** the SDK creates a session and
+before any back-end process exists:
+
+| Request without session | SDK behaviour (verified) | Proxy |
+|---|---|---|
+| POST `initialize` | creates session | pass |
+| POST other request | new session, JSON-RPC error in HTTP 200, session discarded | **reject** (proposed 400) |
+| POST `ping` | answered | **reject** |
+| POST notification / response | accepted (202) | **reject** |
+| GET | 400 | reject (already safe in SDK; dispatcher rejects first for uniformity) |
+| DELETE | 400 | reject (already safe in SDK) |
+
+The dispatcher peeks at the body (bounded by `MaxRequestBodyBytes`) and restores it for the SDK,
+the same way `ephemeralConnectOpts` does. Requests that carry an `Mcp-Session-Id` go to the SDK
+unchanged (unknown/closed session → 404, D17).
 
 #### 4.7.2 One back end per HTTP request (D12)
 
@@ -642,3 +663,7 @@ proposed as an additional safety net.
 12. **Pending request cut at its token deadline** (§6.1): confirm that a final JSON-RPC error
     response (sent while the token is still valid) is wanted, rather than silently ending the
     stream; and choose `close_margin` default and error code.
+13. **Status code for pre-`initialize` requests** (D19): 400 Bad Request (transport spec, Session
+    Management item 2: requests without a session ID other than initialization) is proposed;
+    alternatively 404 to push clients into re-initialization. Optional JSON-RPC error body
+    without `id`?
