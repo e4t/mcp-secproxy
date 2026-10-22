@@ -34,6 +34,9 @@ Line references below point into that checkout and will drift with SDK updates.
 | D21 | **End-to-end protocol version negotiation** on single-back-end routes: the proxy is *not* in the version-matching business. Both legs always use the same version; the versions offered to the client are the intersection of (SDK-supported) ∩ (proxy-allowed, D22) ∩ (back-end-supported). If client and back end cannot agree, they cannot talk (§4.8). |
 | D22 | The proxy **filters out protocol versions it does not understand itself** (configured allow-list, also bounded by the SDK), independent of what client and back end support. |
 | D23 | **Aggregated route mode** (namespaced tools/prompts/resources of several back ends behind one endpoint) is a configurable option; for this mode the concept of **version matching** between the client-facing version and differing back-end versions is kept alive. Default and details to be decided later. |
+| D24 | **One YAML configuration file per back-end MCP server** (deployment unit), in a configuration directory; a separate main file holds global settings (listen, TLS, auth issuer/keys, inspector, aggregated routes). `SIGHUP` reloads the directory (§7). |
+| D25 | Each back end has a **namespace** that is used both as its **path segment** (`/mcp/<namespace>`) and as its **tool/prompt prefix** in aggregated routes. Set in the back end's config file; **default: the MCP server name** (`serverInfo.name` from the probe). |
+| D26 | **All back ends are probed at start-up** (versions *and* catalog: tools, prompts, resources, resource templates); results are cached per back end. Lazy probing for expensive back ends is a possible later per-back-end option (§4.8.2). |
 
 Terminology: *client* = the MCP client connecting to the proxy; *back end* = the MCP server
 process the proxy spawns; *front session* = `*mcp.ServerSession` facing the client; *back session* =
@@ -412,17 +415,45 @@ Probe procedure (one short-lived back-end process per step, no client data invol
    `server/discover`; if supported, the result lists all supported versions.
 2. Otherwise (or additionally for the legacy versions): one `initialize` per allowed legacy
    version, newest first; a version is supported if the back end echoes it.
+3. On the newest common version: list the complete **catalog** (all pages of `tools/list`,
+   `prompts/list`, `resources/list`, `resources/templates/list`) and record `serverInfo` and
+   capabilities (D26).
+
+For now all back ends are probed eagerly at start-up (D26). Should that prove too expensive for
+some back ends, a per-back-end `probe: lazy` option (probe on first use) can be added later.
 
 A route whose probe fails (process does not start, no common version) is not served (requests
 fail with 503) and is re-probed on the next trigger. Probe results and changes are logged and
 reported to the inspector (optional hook).
 
+#### 4.8.2a Catalog cache (D26)
+
+The probe result is cached per back end (and per negotiated version, since a catalog may differ
+between versions). It is refreshed on every re-probe trigger and when any session of that back
+end observes `*/list_changed`. Uses:
+
+- **Validation at start-up**: tool schemas are checked once (G11); invalid tools are reported
+  before any client connects.
+- **Inspector**: the inspector gets the catalog as a baseline (new hook, e.g.
+  `OnCatalog(backend, catalog)`), e.g. for claim-based filtering rules and to detect drift — a
+  live `tools/list` whose tool definitions/descriptions differ from the probed catalog is a
+  security signal (tool poisoning / "rug pull"), which the inspector may deny.
+- **Aggregated routes**: the merged, namespaced list can be built from the caches without
+  starting every member back end (§4.8.3).
+- **Stateless requests (option)**: `tools/list` & co. could be answered from the cache instead of
+  spawning a back end per request (§4.7.2) — see open question 17.
+
+Per-session mirrors of stateful sessions (§4.6) are still populated from that session's live
+back end; the cache is the baseline, not the source of truth for a running session.
+
 #### 4.8.3 Aggregated routes (D23)
 
 Several back ends behind one endpoint with namespaced tools/prompts/resources. There is no
 single back end to negotiate with, so the client-facing version may differ from the back-end
-versions; version *matching* (and D14 / §4.7.4) applies here. Design and the default route mode
-are to be decided later.
+versions; version *matching* (and D14 / §4.7.4) applies here. Names are prefixed with each
+member's namespace (D25), e.g. `fs__read_file` (separator to be fixed; the result must satisfy
+the SDK's tool-name rules, `validateToolName`). Namespace collisions are a configuration error
+detected at load time. Design details and the default route mode are to be decided later.
 
 ---
 
@@ -659,6 +690,20 @@ custom transport like an HTTP stream above.
 
 ## 7. Configuration and security defaults
 
+Layout (D24): one main file plus one file per back-end MCP server.
+
+```
+/etc/secproxy/secproxy.yaml          # global settings, aggregated routes
+/etc/secproxy/backends.d/fs.yaml     # one file per back end (deployment unit)
+/etc/secproxy/backends.d/git.yaml
+```
+
+`SIGHUP` re-reads all files and re-probes back ends: added files create routes, removed files
+retire them (existing sessions run to completion or until token expiry), changed files replace
+the route for new sessions/requests.
+
+Main file:
+
 ```yaml
 listen: ":8443"
 tls:
@@ -676,22 +721,36 @@ http:
   localhost_rebinding_protection: true
   # D22: versions the proxy understands; intersected with SDK and probed back-end versions
   supported_protocol_versions: ["2026-07-28", "2025-11-25", "2025-06-18"]
-routes:                    # one entry = single-backend mode
-  - name: default
-    path: /mcp
-    mode: single           # single (end-to-end versions, D21) | aggregate (D23, later)
+backends_dir: /etc/secproxy/backends.d
+aggregates:                # optional, D23 (details later)
+  - name: all
+    path: /mcp/all
+    members: [fs, git]     # back-end names; tools exposed as <namespace>__<tool>
     auth:
-      resource: https://proxy.example/mcp      # canonical URI, required in token aud
-      resource_metadata_url: https://proxy.example/.well-known/oauth-protected-resource/mcp
+      resource: https://proxy.example/mcp/all
       required_scopes: [mcp]
-    backend:
-      type: stdio
-      command: /usr/bin/some-mcp-server
-      args: []
-      env: { LANG: C.UTF-8 }
-      terminate_after: 5s
 inspector:
   type: passthrough        # concrete inspector supplied later
+```
+
+Per-back-end file (`backends.d/fs.yaml`):
+
+```yaml
+name: fs                   # unique back-end name (config identity)
+namespace: fs              # D25: path segment + tool prefix; default = serverInfo.name from probe
+expose:
+  path: true               # own endpoint at /mcp/<namespace> (single mode, D21)
+probe: eager               # eager (now) | lazy (possible later, D26)
+auth:
+  resource: https://proxy.example/mcp/fs   # canonical URI, required in token aud (D20)
+  resource_metadata_url: https://proxy.example/.well-known/oauth-protected-resource/mcp/fs
+  required_scopes: [mcp]
+backend:
+  type: stdio
+  command: /usr/bin/some-mcp-server
+  args: []
+  env: { LANG: C.UTF-8 }
+  terminate_after: 5s
 ```
 
 Refusing to start when TLS or auth is disabled *and* the listen address is non-loopback is
@@ -751,8 +810,14 @@ proposed as an additional safety net.
 14. **Refresh without `resource`** (§6): report the go-sdk client's non-compliant refresh
     (no `resource` parameter) upstream, and/or document it as a known client interoperability
     issue?
-15. **Aggregated route mode** (D23): default mode, namespacing scheme, version matching rules,
-    and how claim-based filtering applies across back ends.
-16. **Probing side effects** (§4.8.2): probes start real back-end processes without a client
-    identity — acceptable for all back ends, or is a per-route static `protocol_versions` override
-    needed for back ends with expensive or side-effecting start-up?
+15. **Aggregated route mode** (D23): namespace source decided (D25: config, default server
+    name). Still open: default route mode, prefix separator, version matching rules, how
+    claim-based filtering applies across back ends.
+16. ~~Probing side effects~~ → decided: probe all back ends at start-up; `probe: lazy` later if
+    needed (D26).
+17. **Serving list requests from the catalog cache for stateless clients** (§4.8.2a): saves a
+    back-end process per `tools/list` etc., but answers from the probe snapshot rather than a live
+    back end. Wanted?
+18. ~~Namespace default~~ → decided: if the default `serverInfo.name` is invalid as a path segment
+    or tool prefix, or collides with another namespace, the back end is not loaded until
+    `namespace` is set explicitly in its config file (D25).
