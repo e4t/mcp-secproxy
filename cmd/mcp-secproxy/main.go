@@ -15,8 +15,10 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"reflect"
 	"syscall"
 
+	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
 )
 
@@ -68,6 +70,14 @@ func run(args []string, stderr io.Writer) int {
 		logger.Error("invalid configuration", "error", err)
 		return 1
 	}
+	ins, err := inspect.New(cfg.Inspector.Type, inspect.Options{
+		Logger:   logger.With("component", "inspector"),
+		Settings: cfg.Inspector.Settings,
+	})
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		return 1
+	}
 	if *check {
 		logger.Info("configuration is valid", "path", cfg.Path, "backends", len(cfg.Backends))
 		return 0
@@ -79,7 +89,18 @@ func run(args []string, stderr io.Writer) int {
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 
-	if err := runService(ctx, newService(cfg, logger), hup, load, logger); err != nil {
+	// The inspector is created once; changing it requires a restart.
+	reload := func() (*config.Config, error) {
+		newCfg, err := load()
+		if err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(newCfg.Inspector, cfg.Inspector) {
+			logger.Warn("inspector settings changed; the change takes effect after a restart")
+		}
+		return newCfg, nil
+	}
+	if err := runService(ctx, newService(cfg, ins, logger), hup, reload, logger); err != nil {
 		logger.Error("proxy terminated", "error", err)
 		return 1
 	}

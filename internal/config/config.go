@@ -111,6 +111,8 @@ type Aggregate struct {
 // Inspector selects the compiled-in inspector (D54).
 type Inspector struct {
 	Type string `yaml:"type"`
+	// Settings are passed to the inspector unchanged.
+	Settings map[string]any `yaml:"settings"`
 }
 
 // Backend is the configuration of one back-end MCP server, loaded from its

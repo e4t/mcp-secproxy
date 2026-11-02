@@ -1318,7 +1318,8 @@ aggregates:                # optional, opt-in only: no implicit aggregate of all
       resource: https://proxy.example/mcp/all
       required_scopes: [mcp]
 inspector:
-  type: passthrough        # concrete inspector supplied later
+  type: passthrough        # compiled-in inspector, selected by name (D54)
+  settings: {}             # passed to the inspector unchanged (e.g. OPA policy paths later)
 ```
 
 Per-back-end file (`backends.d/fs.yaml`):

@@ -28,7 +28,7 @@ vet:
 	$(GO) vet ./...
 
 fmt:
-	gofmt -l -w cmd internal
+	gofmt -l -w $$(find . -name '*.go' -not -path './vendor/*' -not -path './.gomodcache/*')
 
 tidy:
 	$(GO) mod tidy

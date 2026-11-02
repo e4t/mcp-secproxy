@@ -59,6 +59,25 @@ func TestRunInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestRunUnknownInspector(t *testing.T) {
+	path := writeTestConfig(t, ":8443")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("inspector:\n  type: nonexistent\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	var out bytes.Buffer
+	if code := run([]string{"-config", path, "-check"}, &out); code != 1 {
+		t.Fatalf("exit code %d, want 1; output:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "unknown inspector") {
+		t.Errorf("unexpected output:\n%s", out.String())
+	}
+}
+
 func TestRunBadFlags(t *testing.T) {
 	for _, args := range [][]string{{"-bogus"}, {"extra"}, {"-log-level", "loud"}, {"-log-format", "xml"}} {
 		if code := run(args, io.Discard); code != 2 {
