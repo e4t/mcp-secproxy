@@ -1,0 +1,233 @@
+// Copyright SUSE LLC
+// SPDX-License-Identifier: MIT
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const validMain = `
+listen: ":8443"
+tls:
+  cert: /etc/mcp-secproxy/tls.crt
+  key: /etc/mcp-secproxy/tls.key
+auth:
+  issuer: https://auth.example/realm
+`
+
+const validBackend = `
+name: fs
+namespace: fs
+auth:
+  resource: https://proxy.example/mcp/fs
+  required_scopes: [mcp]
+backend:
+  command: /usr/bin/some-mcp-server
+  args: [--stdio]
+  env: { LANG: C.UTF-8 }
+  max_line_length: 16MiB
+`
+
+// writeConfig creates a main file and the given back-end files in a
+// temporary directory and returns the path of the main file.
+func writeConfig(t *testing.T, main string, backends map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "backends.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range backends {
+		if err := os.WriteFile(filepath.Join(dir, "backends.d", name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "secproxy.yaml")
+	if err := os.WriteFile(path, []byte(main), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadValid(t *testing.T) {
+	path := writeConfig(t, validMain, map[string]string{
+		"fs.yaml":      validBackend,
+		"fs.yaml~":     "garbage: [",
+		".hidden.yaml": "garbage: [",
+		"README":       "not a config",
+	})
+	cfg, err := Load(path, Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", cfg.Warnings)
+	}
+
+	// Defaults (§7).
+	if !cfg.TLS.Enabled || !cfg.Auth.Enabled {
+		t.Error("TLS and auth must be enabled by default")
+	}
+	if cfg.Auth.CloseMargin != 5*time.Second {
+		t.Errorf("close_margin = %v, want 5s", cfg.Auth.CloseMargin)
+	}
+	if cfg.HTTP.IdleTimeout != 120*time.Second || cfg.HTTP.GracePeriod != 5*time.Minute {
+		t.Errorf("unexpected http defaults: %+v", cfg.HTTP)
+	}
+	if cfg.HTTP.PreferredProtocolVersion != ProtocolVersion20251125 {
+		t.Errorf("preferred version = %q", cfg.HTTP.PreferredProtocolVersion)
+	}
+	if cfg.HTTP.MaxRequestBody != 4<<20 {
+		t.Errorf("max_request_body = %d", cfg.HTTP.MaxRequestBody)
+	}
+	if cfg.Inspector.Type != "passthrough" {
+		t.Errorf("inspector.type = %q", cfg.Inspector.Type)
+	}
+
+	if len(cfg.Backends) != 1 {
+		t.Fatalf("got %d back ends, want 1", len(cfg.Backends))
+	}
+	b := cfg.Backends[0]
+	if b.RoutePath() != "/mcp/fs" {
+		t.Errorf("route path = %q", b.RoutePath())
+	}
+	if !b.Expose.Path || b.Probe != "eager" || b.Instructions.Mode != InstructionsPassthrough {
+		t.Errorf("unexpected back-end defaults: %+v", b)
+	}
+	if b.Process.MaxLineLength != 16<<20 || b.Process.TerminateAfter != 5*time.Second {
+		t.Errorf("unexpected process settings: %+v", b.Process)
+	}
+	if want := "https://proxy.example/.well-known/oauth-protected-resource/mcp/fs"; b.Auth.ResourceMetadataURL != want {
+		t.Errorf("resource_metadata_url = %q, want %q", b.Auth.ResourceMetadataURL, want)
+	}
+}
+
+func TestBackendNameDefaultsToFileName(t *testing.T) {
+	backend := strings.Replace(validBackend, "name: fs\n", "", 1)
+	cfg, err := Load(writeConfig(t, validMain, map[string]string{"files.yml": backend}), Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Backends[0].Name; got != "files" {
+		t.Errorf("name = %q, want %q", got, "files")
+	}
+}
+
+func TestListOverridesDefaults(t *testing.T) {
+	main := validMain + "  algorithms: [ES384]\n"
+	cfg, err := Load(writeConfig(t, main, map[string]string{"fs.yaml": validBackend}), Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !slices.Equal(cfg.Auth.Algorithms, []string{"ES384"}) {
+		t.Errorf("algorithms = %v, want [ES384]", cfg.Auth.Algorithms)
+	}
+}
+
+func TestSafetyNet(t *testing.T) {
+	// D48: TLS or auth disabled is only allowed on loopback addresses.
+	backends := map[string]string{"fs.yaml": strings.Replace(validBackend, "https://", "http://", 1)}
+	for _, tc := range []struct {
+		listen string
+		ov     Overrides
+		ok     bool
+	}{
+		{":8443", Overrides{DisableTLS: true}, false},
+		{"0.0.0.0:8443", Overrides{DisableAuth: true}, false},
+		{"192.0.2.1:8443", Overrides{DisableTLS: true, DisableAuth: true}, false},
+		{"proxy.example:8443", Overrides{DisableAuth: true}, false},
+		{"127.0.0.1:8443", Overrides{DisableTLS: true}, true},
+		{"[::1]:8443", Overrides{DisableTLS: true, DisableAuth: true}, true},
+		{"localhost:8443", Overrides{DisableTLS: true}, true},
+	} {
+		main := strings.Replace(validMain, `":8443"`, `"`+tc.listen+`"`, 1)
+		cfg, err := Load(writeConfig(t, main, backends), tc.ov)
+		if tc.ok != (err == nil) {
+			t.Errorf("listen %q, %+v: err = %v, want ok = %v", tc.listen, tc.ov, err, tc.ok)
+			continue
+		}
+		if tc.ok && len(cfg.Warnings) == 0 {
+			t.Errorf("listen %q, %+v: expected a warning about disabled security", tc.listen, tc.ov)
+		}
+	}
+}
+
+func TestValidationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		main    string
+		backend string
+		want    string
+	}{
+		{"unknown key", validMain + "bogus: 1\n", validBackend, "field bogus not found"},
+		{"missing cert", strings.Replace(validMain, "  cert: /etc/mcp-secproxy/tls.crt\n", "", 1), validBackend, "cert and key are required"},
+		{"missing issuer", strings.Replace(validMain, "  issuer: https://auth.example/realm\n", "", 1), validBackend, "auth.issuer: required"},
+		{"http issuer", strings.Replace(validMain, "https://auth.example", "http://auth.example", 1), validBackend, "absolute https URL"},
+		{"forbidden algorithm", validMain + "  algorithms: [HS256]\n", validBackend, `"HS256" is not allowed`},
+		{"none algorithm", validMain + "  algorithms: [none]\n", validBackend, `"none" is not allowed`},
+		{"key lifetime", validMain + "request_state:\n  max_age: 40m\n", validBackend, "at least twice max_age"},
+		{"old version", validMain + "http:\n  supported_protocol_versions: [\"2025-06-18\"]\n  preferred_protocol_version: \"2025-06-18\"\n", validBackend, `"2025-06-18" is not supported`},
+		{"preferred not supported", validMain + "http:\n  supported_protocol_versions: [\"2026-07-28\"]\n", validBackend, "not in supported_protocol_versions"},
+		{"aggregates", validMain + "aggregates:\n  - name: all\n    path: /mcp/all\n    members: [fs]\n", validBackend, "not supported yet (milestone M2)"},
+		{"bad size", validMain + "http:\n  max_request_body: 4XB\n", validBackend, "invalid size"},
+		{"bad namespace", validMain, strings.Replace(validBackend, "namespace: fs", "namespace: f.s", 1), `namespace "f.s"`},
+		{"missing command", validMain, strings.Replace(validBackend, "  command: /usr/bin/some-mcp-server\n", "", 1), "backend.command: required"},
+		{"missing resource", validMain, strings.Replace(validBackend, "  resource: https://proxy.example/mcp/fs\n", "", 1), "auth.resource: required"},
+		{"resource fragment", validMain, strings.Replace(validBackend, "/mcp/fs", "/mcp/fs#x", 1), "without fragment"},
+		{"lazy probe", validMain, validBackend + "probe: lazy\n", "lazy probing is not supported yet"},
+		{"replace without text", validMain, validBackend + "instructions:\n  mode: replace\n", "instructions.text: required"},
+		{"bad stderr", validMain, strings.Replace(validBackend, "backend:\n", "backend:\n  stderr: file\n", 1), `backend.stderr`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tc.main, map[string]string{"fs.yaml": tc.backend}), Overrides{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDuplicateNamespaces(t *testing.T) {
+	other := strings.Replace(validBackend, "name: fs", "name: fs2", 1)
+	_, err := Load(writeConfig(t, validMain, map[string]string{"fs.yaml": validBackend, "fs2.yaml": other}), Overrides{})
+	if err == nil || !strings.Contains(err.Error(), `namespace "fs" is already used`) {
+		t.Errorf("err = %v, want duplicate namespace error", err)
+	}
+}
+
+func TestWarnings(t *testing.T) {
+	backend := validBackend + "elicitation_replay:\n  enabled: true\n"
+	backend = strings.Replace(backend, "/mcp/fs", "/mcp/files", 1)
+	cfg, err := Load(writeConfig(t, validMain, map[string]string{"fs.yaml": backend}), Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	all := strings.Join(cfg.Warnings, "\n")
+	for _, want := range []string{"elicitation_replay is not supported yet", `differs from the route path "/mcp/fs"`} {
+		if !strings.Contains(all, want) {
+			t.Errorf("warnings %q do not contain %q", all, want)
+		}
+	}
+}
+
+func TestParseByteSize(t *testing.T) {
+	for in, want := range map[string]ByteSize{
+		"0": 0, "1024": 1024, "512B": 512, "4KiB": 4096, "4 MiB": 4 << 20,
+		"1GiB": 1 << 30, "2KB": 2000, "3MB": 3000000, "1GB": 1000000000,
+	} {
+		got, err := ParseByteSize(in)
+		if err != nil || got != want {
+			t.Errorf("ParseByteSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "-1", "MiB", "1.5MiB", "10TB", "99999999999GiB"} {
+		if _, err := ParseByteSize(in); err == nil {
+			t.Errorf("ParseByteSize(%q): expected error", in)
+		}
+	}
+}

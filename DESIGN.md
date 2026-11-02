@@ -1289,6 +1289,7 @@ auth:
   jwks_uri: ""             # optional; default: from the issuer's RFC 8414 / OIDC metadata
   algorithms: [RS256, ES256, EdDSA]       # accepted JWS algorithms ("none" and HS* never)
   jwks_refresh: 1h         # periodic key refresh; also on unknown kid (rate-limited)
+  clock_skew: 0s           # tolerance for exp/nbf/iat checks
   # issuer / key provider settings are global; resource settings are per route (D20)
 request_state:             # cancel and replay (D47/D49)
   max_age: 15m             # E: validity of a requestState
