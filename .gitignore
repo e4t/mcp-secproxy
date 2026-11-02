@@ -1,0 +1,15 @@
+# Editor backups and lock files
+*~
+\#*\#
+.#*
+
+# Build output
+/mcp-secproxy
+/bin/
+*.test
+*.out
+
+# Vendored modules and local Go caches (see Makefile)
+/vendor/
+/.gomodcache/
+/.gocache/
