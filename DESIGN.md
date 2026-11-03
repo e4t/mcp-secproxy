@@ -205,10 +205,13 @@ type SessionAcceptor interface {
 ```go
 // package backend
 
+// SessionInfo is what the proxy core knows about the session or stateless
+// client a back-end instance serves; the core keeps it with the instance and
+// derives the OpenOptions from it.
 type SessionInfo struct {
     SessionID       string           // stateful sessions; empty for stateless instances
     ConnID          string           // stateless instances: connection (with Identity, D27)
-    Identity        ClientIdentity   // (iss, sub, client_id), §0
+    Identity        authz.Identity   // (iss, sub, client_id), §0
     Route           string
     Member          string           // aggregated routes: member name
     ProtocolVersion string           // version to use toward the back end (D21/D45)
@@ -217,22 +220,25 @@ type SessionInfo struct {
     ClientCaps      json.RawMessage  // client capabilities to mirror (G5), reduced per D14/D42
 }
 
-// Backend creates back-end instances. The stdio implementation spawns one
-// process per call to Open; the core decides when (§4.9).
-type Backend interface {
-    Name() string
-    Open(ctx context.Context, si SessionInfo, h Handlers) (BackendSession, error)
+// Backend is a configured back end; Open starts one back-end instance
+// (process + MCP client session). When and for whom is decided by the core
+// (§4.9). Probe implements §4.8.2.
+type Backend struct{ /* config, launcher, logger, event hook */ }
+
+func (b *Backend) Open(ctx context.Context, opts OpenOptions) (*Instance, error)
+func (b *Backend) Probe(ctx context.Context, allowed []string) (*ProbeResult, error)
+
+type OpenOptions struct {
+    ProtocolVersion     string              // D21/D45
+    ClientInfo          *mcp.Implementation // reported to the back end
+    ClientOptions       *mcp.ClientOptions  // handlers, announced capabilities (core)
+    ReceivingMiddleware []mcp.Middleware    // forwarding of back-end-to-client traffic
+    SendingMiddleware   []mcp.Middleware
 }
 
-// Handlers receives S→C traffic from the back end; implemented by the core.
-type Handlers interface { /* CreateMessage, Elicit, ListRoots, Notify ... */ }
-
-type BackendSession interface {
-    Session() *mcp.ClientSession          // used only inside package proxy
-    InitializeResult() *mcp.InitializeResult
-    Close() error
-    Done() <-chan struct{}                // closed when the process exits
-}
+// Instance: Session() *mcp.ClientSession, InitializeResult(), ProtocolVersion(),
+// Done() <-chan struct{} (process exited), Close() (stdin closed, SIGTERM after
+// terminate_after, then SIGKILL; waits for exit).
 
 // Router maps a request path to a route (D4). A single-back-end route has one
 // member; an aggregated route has several, and Resolve picks the member for a
