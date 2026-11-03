@@ -71,6 +71,10 @@ func (q *StatelessRequest) EndListen() {
 	}
 }
 
+// CancelRequest cancels the request's forwarded call with the given client
+// JSON-RPC id (e.g. when its stream is cut at the token deadline, §6.1).
+func (q *StatelessRequest) CancelRequest(id string) { q.b.inflight.cancel(id) }
+
 // binding is the back end of a stateless client on one connection with one
 // client identity (D12, D27). It is opened (OnSessionOpen) with the first
 // request and closed (OnSessionClose) when the connection closes, the
@@ -442,7 +446,7 @@ func (q *StatelessRequest) forwardCall(ctx context.Context, method string, req m
 	if err != nil {
 		return nil, err
 	}
-	ctx, done := b.inflight.add(ctx, p)
+	ctx, done := b.inflight.add(ctx, p, requestID(req))
 	defer done()
 
 	cs := inst.Session()

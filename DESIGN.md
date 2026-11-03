@@ -1249,9 +1249,11 @@ Definitions:
   expire") so the client refreshes first. The proxy logs a warning when it sees token lifetimes
   that are not much larger than `close_margin` (e.g. < 10×).
 - *Session deadline* (older protocols only) = `exp` of the **latest** valid token presented on
-  any request carrying the session's `Mcp-Session-Id` − `close_margin`. Refreshed tokens move it
+  any request carrying the session's `Mcp-Session-Id` − `close_margin`/2. Refreshed tokens move it
   forward (D17) once the inspector accepts them (`OnCredentialUpdate`, §5). Tokens must belong to
-  the same identity (`TokenInfo.UserID` = binding key, checked by the SDK).
+  the same identity (`TokenInfo.UserID` = binding key, checked by the SDK). Half the margin, so
+  that the session's own streams — cut at `exp − close_margin` with -31003 — end before the
+  session closes; the session still closes before `exp`.
 
 **At a stream deadline** (any protocol version):
 
@@ -1407,7 +1409,7 @@ not pool or multiplex upstream connections across clients.
 |---|---|---|
 | `idle_timeout` (`http.Server.IdleTimeout`) | **120 s** | Closes keep-alive connections without a request in flight; for stateless clients this also ends the connection's back ends (§4.7.2). |
 | `read_header_timeout` | 10 s | Protection against slow-header attacks ("Slowloris"). |
-| `read_timeout` | 30 s | Bounds reading a request body (at most `max_request_body`, 4 MiB). |
+| `read_timeout` | 30 s | Bounds reading a request body (at most `max_request_body`, 4 MiB). Applied per request while the front end reads the body (`http.ResponseController.SetReadDeadline`), not as `http.Server.ReadTimeout`, which would also affect long-lived SSE responses. |
 | `WriteTimeout` | **0** (off, not configurable) | A write timeout would cut SSE and `subscriptions/listen` streams. Stream lifetime is bounded by the token rules instead (§6.1). |
 | TCP keepalive | idle 30 s, interval 10 s, 3 probes | Detects silently dead peers within about 60 s, also during long streams (`net.KeepAliveConfig`, Go ≥ 1.23). |
 | SSE keep-alive | SDK default 30 s (`StreamKeepAlive`) | Keeps intermediaries from timing out quiet streams; a failed write also reveals a dead client. |

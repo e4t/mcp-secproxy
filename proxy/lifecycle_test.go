@@ -77,7 +77,7 @@ func TestTokenDeadline(t *testing.T) {
 	route := newTestRoute(t, nil, nil, func(o *RouteOptions) { o.CloseMargin = time.Second })
 	s := newLifecycleSession(t, route, token("t1", 1300*time.Millisecond))
 	if !closedWithin(s, 5*time.Second) {
-		t.Fatal("session not closed at exp - close_margin")
+		t.Fatal("session not closed at exp - close_margin/2")
 	}
 
 	// A refreshed token moves the deadline (D17).

@@ -73,8 +73,11 @@ func (s *Session) armGraceLocked() {
 	s.life.grace = time.AfterFunc(d, func() { s.Close(errGraceExpired) })
 }
 
-// armDeadlineLocked sets the session deadline to the token's expiry minus
-// the close margin (D17). Without a token there is no deadline.
+// armDeadlineLocked sets the session deadline (D17): the token's expiry
+// minus half the close margin. Streams of the same token are cut at expiry
+// minus the full close margin (with -31003 for pending requests, §6.1), so
+// they end before the session closes; the session still closes before the
+// token expires. Without a token there is no deadline.
 func (s *Session) armDeadlineLocked(info *authz.Info) {
 	if s.life.deadline != nil {
 		s.life.deadline.Stop()
@@ -83,7 +86,7 @@ func (s *Session) armDeadlineLocked(info *authz.Info) {
 	if info == nil || info.Expiry.IsZero() {
 		return
 	}
-	d := time.Until(info.Expiry.Add(-s.route.opts.CloseMargin))
+	d := time.Until(info.Expiry.Add(-s.route.opts.CloseMargin / 2))
 	s.life.deadline = time.AfterFunc(max(d, 0), func() { s.Close(errTokenExpired) })
 }
 

@@ -1,0 +1,201 @@
+// Copyright SUSE LLC
+// SPDX-License-Identifier: MIT
+
+package httpfront
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/e4t/mcp-secproxy/inspect"
+	"github.com/e4t/mcp-secproxy/internal/testbackend"
+)
+
+func callText(t *testing.T, cs *mcp.ClientSession, tool string) string {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool})
+	if err != nil {
+		t.Fatalf("calling %s: %v", tool, err)
+	}
+	return res.Content[0].(*mcp.TextContent).Text
+}
+
+func TestOldClientEndToEnd(t *testing.T) {
+	e := newEnv(t, envOptions{})
+	cs, _ := e.connect(v2025, nil)
+	if got := cs.InitializeResult().ProtocolVersion; got != v2025 {
+		t.Errorf("negotiated %q", got)
+	}
+	if got := callText(t, cs, "tool0"); got != "tool0 called" {
+		t.Errorf("tool0 = %q", got)
+	}
+	if res, err := cs.ListTools(context.Background(), nil); err != nil || len(res.Tools) != 3 {
+		t.Errorf("ListTools: %v", err)
+	}
+	cs.Close() // DELETE ends the session
+	waitFor(t, "session close after DELETE", func() bool { return e.rec.closeCount() == 1 })
+}
+
+func TestNewClientEndToEnd(t *testing.T) {
+	e := newEnv(t, envOptions{preferred: v2026})
+	cs, _ := e.connect(v2026, nil)
+	if got := cs.InitializeResult().ProtocolVersion; got != v2026 {
+		t.Errorf("negotiated %q", got)
+	}
+	if got := callText(t, cs, "tool0"); got != "tool0 called" {
+		t.Errorf("tool0 = %q", got)
+	}
+}
+
+func TestUnauthorizedAndMetadata(t *testing.T) {
+	e := newEnv(t, envOptions{})
+	hc, _ := e.httpClient("")
+	resp, err := hc.Post(e.url, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	const metadataURL = "https://proxy.test/.well-known/oauth-protected-resource/mcp/fs"
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(resp.Header.Get("WWW-Authenticate"), `resource_metadata="`+metadataURL+`"`) {
+		t.Errorf("status %d, WWW-Authenticate %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+
+	resp, err = hc.Get(e.base + "/.well-known/oauth-protected-resource/mcp/fs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var m map[string]any
+	json.NewDecoder(resp.Body).Decode(&m)
+	if m["resource"] != resource {
+		t.Errorf("metadata %v", m)
+	}
+	if as, _ := m["authorization_servers"].([]any); len(as) != 1 || as[0] != e.issuer.URL() {
+		t.Errorf("authorization_servers %v", m["authorization_servers"])
+	}
+
+	resp, err = hc.Get(e.base + "/no/such/path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown path: status %d", resp.StatusCode)
+	}
+}
+
+func TestRequestsBeforeInitialize(t *testing.T) {
+	// D19: without a session only initialize is accepted (400 otherwise).
+	e := newEnv(t, envOptions{})
+	hc, _ := e.httpClient(e.token(nil))
+	for _, tc := range []struct {
+		method, body string
+	}{
+		{http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool0"}}`},
+		{http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"ping"}`},
+		{http.MethodPost, `{"jsonrpc":"2.0","method":"notifications/initialized"}`},
+		{http.MethodGet, ``},
+		{http.MethodDelete, ``},
+	} {
+		req, _ := http.NewRequest(tc.method, e.url, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", v2025)
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s %s: status %d, want 400", tc.method, tc.body, resp.StatusCode)
+		}
+	}
+}
+
+func rpcCode(err error) int64 {
+	var je *jsonrpc.Error
+	if errors.As(err, &je) {
+		return je.Code
+	}
+	return 0
+}
+
+func TestStreamDeadline(t *testing.T) {
+	// A pending request is cut shortly before its token expires, with a
+	// final -31003 error (§6.1, D32).
+	for _, version := range []string{v2025, v2026} {
+		t.Run(version, func(t *testing.T) {
+			e := newEnv(t, envOptions{
+				settings:    map[string]string{testbackend.EnvInteractive: "1"},
+				preferred:   version,
+				closeMargin: time.Second,
+			})
+			cs, b := e.connect(version, nil)
+			b.token.Store(e.token(func(c map[string]any) { c["exp"] = time.Now().Add(2500 * time.Millisecond).Unix() }))
+			start := time.Now()
+			_, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "sleep"})
+			if rpcCode(err) != inspect.CodeAuthorizationExpired || !strings.Contains(err.Error(), "authorization token") {
+				t.Fatalf("err = %v, want code %d", err, inspect.CodeAuthorizationExpired)
+			}
+			if d := time.Since(start); d > 2500*time.Millisecond {
+				t.Errorf("cut after %v, after the token expired", d)
+			}
+		})
+	}
+}
+
+func TestCredentialUpdateDenied(t *testing.T) {
+	e := newEnv(t, envOptions{})
+	e.rec.cred = func(u inspect.CredentialUpdate) (inspect.Verdict, error) {
+		if len(u.ScopesRemoved) > 0 {
+			return inspect.DenyWith("scope reduction not allowed"), nil
+		}
+		return inspect.Allowed, nil
+	}
+	cs, b := e.connect(v2025, nil)
+	b.token.Store(e.token(func(c map[string]any) { c["scope"] = "mcp" })) // files:read removed
+	if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "tool0"}); err == nil || !strings.Contains(err.Error(), "Forbidden") {
+		t.Errorf("err = %v, want 403 Forbidden", err)
+	}
+	// Deny rejects the request only; the session stays open on the proxy
+	// (the SDK client itself gives up after a 403).
+	time.Sleep(200 * time.Millisecond)
+	if e.rec.closeCount() != 0 {
+		t.Error("session closed after a denied credential update")
+	}
+}
+
+func TestUnavailableBackend(t *testing.T) {
+	e := newEnv(t, envOptions{settings: map[string]string{testbackend.EnvFail: "1"}})
+	hc, _ := e.httpClient(e.token(nil))
+	req, _ := http.NewRequest(http.MethodPost, e.url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("status %d, want 503", resp.StatusCode)
+	}
+}
+
+func TestShutdownClosesSessions(t *testing.T) {
+	e := newEnv(t, envOptions{})
+	cs, _ := e.connect(v2025, nil)
+	callText(t, cs, "tool0")
+	// Cleanup cancels Run; check here by running the shutdown explicitly.
+	e.srv.closeAll(errors.New("test shutdown"))
+	waitFor(t, "session close at shutdown", func() bool { return e.rec.closeCount() == 1 })
+}

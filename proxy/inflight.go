@@ -23,16 +23,20 @@ type inflight struct {
 	mu      sync.Mutex
 	byToken map[any]context.Context
 	active  map[*int]context.Context
+	byID    map[string]context.CancelFunc
 }
 
 func (f *inflight) init() {
 	f.byToken = map[any]context.Context{}
 	f.active = map[*int]context.Context{}
+	f.byID = map[string]context.CancelFunc{}
 }
 
-// add registers a forwarded request; call the returned function when it
-// completes.
-func (f *inflight) add(ctx context.Context, p mcp.Params) (context.Context, func()) {
+// add registers a forwarded request with the client's JSON-RPC id; the
+// returned context is cancelled by cancel(id). Call the returned function
+// when the request completes.
+func (f *inflight) add(ctx context.Context, p mcp.Params, id string) (context.Context, func()) {
+	ctx, cancelCtx := context.WithCancel(ctx)
 	key := new(int)
 	var token any
 	if rp, ok := p.(mcp.RequestParams); ok {
@@ -43,6 +47,9 @@ func (f *inflight) add(ctx context.Context, p mcp.Params) (context.Context, func
 	if token != nil {
 		f.byToken[token] = ctx
 	}
+	if id != "" {
+		f.byID[id] = cancelCtx
+	}
 	f.mu.Unlock()
 	return ctx, func() {
 		f.mu.Lock()
@@ -51,6 +58,21 @@ func (f *inflight) add(ctx context.Context, p mcp.Params) (context.Context, func
 		if token != nil && f.byToken[token] == ctx {
 			delete(f.byToken, token)
 		}
+		if id != "" {
+			delete(f.byID, id)
+		}
+		cancelCtx()
+	}
+}
+
+// cancel cancels the forwarded request with the given client id, if it is
+// in flight; the SDK then sends notifications/cancelled to the back end.
+func (f *inflight) cancel(id string) {
+	f.mu.Lock()
+	cancel := f.byID[id]
+	f.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 

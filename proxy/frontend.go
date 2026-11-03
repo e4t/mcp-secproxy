@@ -114,7 +114,7 @@ func (s *Session) forwardCall(ctx context.Context, method string, req mcp.Reques
 	if err != nil {
 		return nil, err
 	}
-	ctx, done := s.inflight.add(ctx, p)
+	ctx, done := s.inflight.add(ctx, p, requestID(req))
 	defer done()
 
 	cs := s.inst.Session()

@@ -100,7 +100,12 @@ func run(args []string, stderr io.Writer) int {
 		}
 		return newCfg, nil
 	}
-	if err := runService(ctx, newService(cfg, ins, logger), hup, reload, logger); err != nil {
+	svc, err := newService(cfg, ins, logger)
+	if err != nil {
+		logger.Error("setting up the proxy failed", "error", err)
+		return 1
+	}
+	if err := runService(ctx, svc, hup, reload, logger); err != nil {
 		logger.Error("proxy terminated", "error", err)
 		return 1
 	}

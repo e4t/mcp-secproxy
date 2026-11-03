@@ -94,6 +94,29 @@ func NewRoute(opts RouteOptions) *Route {
 // Close detaches the route from the cache. Sessions are not affected.
 func (r *Route) Close() { r.unsubscribe() }
 
+// CloseAll closes all sessions and stateless back-end bindings of the route
+// (shutdown).
+func (r *Route) CloseAll(reason error) {
+	r.mu.Lock()
+	sessions := make([]*Session, 0, len(r.sessions))
+	for _, s := range r.sessions {
+		sessions = append(sessions, s)
+	}
+	bindings := make([]*binding, 0, len(r.bindings))
+	for _, b := range r.bindings {
+		bindings = append(bindings, b)
+	}
+	r.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		wg.Go(func() { s.Close(reason) })
+	}
+	for _, b := range bindings {
+		wg.Go(func() { b.close(reason) })
+	}
+	wg.Wait()
+}
+
 // Name returns the name of the route's back end.
 func (r *Route) Name() string { return r.opts.Backend }
 

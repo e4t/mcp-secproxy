@@ -37,7 +37,7 @@ const (
 	// between probes).
 	EnvToolsFile = "TB_TOOLS_FILE"
 	// EnvInteractive "1" adds tools exercising server-to-client traffic:
-	// ask, sample, roots, rootscount, progress, addtool, touch.
+	// ask, sample, roots, rootscount, progress, addtool, sleep, touch.
 	EnvInteractive = "TB_INTERACTIVE"
 )
 
@@ -225,6 +225,15 @@ func addInteractiveTools(s *mcp.Server) {
 				return textResult("added called"), nil
 			})
 		return textResult("ok"), nil
+	})
+	// sleep: waits until cancelled (or 10 s), for deadline tests.
+	add("sleep", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Second):
+			return textResult("slept"), nil
+		}
 	})
 	// touch: reports an update of the test resource to subscribers.
 	add("touch", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

@@ -66,7 +66,7 @@ func TestVerifyClaimVariants(t *testing.T) {
 
 func TestVerifyRejects(t *testing.T) {
 	ti := newTestIssuer(t, false)
-	ti.addKey("unpublished", jose.RS256, false)
+	ti.AddKey("unpublished", jose.RS256, false)
 	v := ti.verifier(ti.provider())
 	now := time.Now()
 	with := func(mod func(map[string]any)) map[string]any {
@@ -161,13 +161,13 @@ func TestJWKSRotationAndRateLimit(t *testing.T) {
 	if _, err := v.Verify(context.Background(), ti.sign("rsa1", "", ti.claims(testResource)), nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := ti.jwksHits.Load(); got != 1 {
+	if got := ti.JWKSHits(); got != 1 {
 		t.Fatalf("JWKS fetched %d times, want 1", got)
 	}
 
 	// A token signed with a key that is not published yet: one refresh,
 	// then rejected; further attempts within MinRefresh do not refetch.
-	ti.addKey("rsa2", jose.RS256, false)
+	ti.AddKey("rsa2", jose.RS256, false)
 	clock = clock.Add(2 * time.Minute)
 	tok := ti.sign("rsa2", "", ti.claims(testResource))
 	for i := 0; i < 3; i++ {
@@ -175,12 +175,12 @@ func TestJWKSRotationAndRateLimit(t *testing.T) {
 			t.Fatalf("attempt %d: err = %v, want ErrInvalidToken", i, err)
 		}
 	}
-	if got := ti.jwksHits.Load(); got != 2 {
+	if got := ti.JWKSHits(); got != 2 {
 		t.Errorf("JWKS fetched %d times, want 2 (rate-limited)", got)
 	}
 
 	// After rotation and MinRefresh, the new key is picked up.
-	ti.publish("rsa2")
+	ti.Publish("rsa2")
 	clock = clock.Add(2 * time.Minute)
 	if _, err := v.Verify(context.Background(), tok, nil); err != nil {
 		t.Errorf("rotated key not picked up: %v", err)
@@ -197,7 +197,7 @@ func TestJWKSFailureKeepsKeys(t *testing.T) {
 	if _, err := v.Verify(context.Background(), tok, nil); err != nil {
 		t.Fatal(err)
 	}
-	ti.setJWKSFail(true)
+	ti.SetJWKSFail(true)
 	clock = clock.Add(2 * time.Hour) // keys stale, refresh fails
 	if _, err := v.Verify(context.Background(), tok, nil); err != nil {
 		t.Errorf("previous keys not used after failed refresh: %v", err)
@@ -206,7 +206,7 @@ func TestJWKSFailureKeepsKeys(t *testing.T) {
 
 func TestJWKSUnavailableIsNotInvalidToken(t *testing.T) {
 	ti := newTestIssuer(t, false)
-	ti.setJWKSFail(true)
+	ti.SetJWKSFail(true)
 	v := ti.verifier(ti.provider())
 	_, err := v.Verify(context.Background(), ti.sign("rsa1", "", ti.claims(testResource)), nil)
 	if err == nil || errors.Is(err, ErrInvalidToken) {
@@ -347,7 +347,7 @@ func TestJWKSConcurrentFirstUse(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if got := ti.jwksHits.Load(); got != 1 {
+	if got := ti.JWKSHits(); got != 1 {
 		t.Errorf("JWKS fetched %d times by concurrent first use, want 1", got)
 	}
 }

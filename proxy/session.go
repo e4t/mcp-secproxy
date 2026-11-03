@@ -157,6 +157,15 @@ func (s *Session) Server() *mcp.Server { return s.srv }
 // Instance returns the session's back-end instance.
 func (s *Session) Instance() *backend.Instance { return s.inst }
 
+// Attached reports whether the SDK has delivered a message of this session,
+// i.e. accepted it. The front end closes a session that was set up but never
+// attached.
+func (s *Session) Attached() bool { return s.ss.Load() != nil }
+
+// CancelRequest cancels the forwarded request with the given client
+// JSON-RPC id (e.g. when its stream is cut at the token deadline, §6.1).
+func (s *Session) CancelRequest(id string) { s.inflight.cancel(id) }
+
 // Done is closed when the session has been closed.
 func (s *Session) Done() <-chan struct{} { return s.closed }
 

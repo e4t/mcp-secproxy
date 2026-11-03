@@ -1,0 +1,242 @@
+// Copyright SUSE LLC
+// SPDX-License-Identifier: MIT
+
+package httpfront
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/e4t/mcp-secproxy/authz"
+	"github.com/e4t/mcp-secproxy/inspect"
+	"github.com/e4t/mcp-secproxy/internal/config"
+	"github.com/e4t/mcp-secproxy/proxy"
+)
+
+type (
+	sessionKey   struct{}
+	statelessKey struct{}
+	connIDKey    struct{}
+)
+
+// routeEntry is one single-back-end route of the routing table.
+type routeEntry struct {
+	route       *proxy.Route
+	path        string
+	metadataURL string // advertised in WWW-Authenticate
+	auth        func(http.Handler) http.Handler
+	stateful    http.Handler // SDK handler for old-protocol sessions
+	stateless   http.Handler // SDK handler for 2026-07-28 requests
+	maxBody     int64
+	readTimeout time.Duration
+	closeMargin time.Duration
+	logger      *slog.Logger
+}
+
+func newRouteEntry(r *proxy.Route, path, metadataURL string, auth func(http.Handler) http.Handler, s *Server) *routeEntry {
+	cfg := s.config()
+	e := &routeEntry{
+		route:       r,
+		path:        path,
+		metadataURL: metadataURL,
+		auth:        auth,
+		maxBody:     int64(cfg.HTTP.MaxRequestBody),
+		readTimeout: cfg.HTTP.ReadTimeout,
+		logger:      s.logger.With("route", r.Name()),
+	}
+	if cfg.Auth.Enabled {
+		e.closeMargin = cfg.Auth.CloseMargin
+	}
+	e.stateful = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
+		if sess, ok := req.Context().Value(sessionKey{}).(*proxy.Session); ok {
+			return sess.Server()
+		}
+		return nil
+	}, &mcp.StreamableHTTPOptions{
+		// Replays messages on GET streams re-opened after a cut (§6.1).
+		EventStore:          mcp.NewMemoryEventStore(nil),
+		MaxRequestBodyBytes: e.maxBody,
+		Logger:              e.logger,
+	})
+	e.stateless = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
+		if q, ok := req.Context().Value(statelessKey{}).(*proxy.StatelessRequest); ok {
+			return q.Server
+		}
+		return nil
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:                    true,
+		PropagateRequestCancellation: true,
+		MaxRequestBodyBytes:          e.maxBody,
+		Logger:                       e.logger,
+	})
+	return e
+}
+
+// ServeHTTP authorizes the request (if enabled) and dispatches it.
+func (e *routeEntry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if e.auth != nil {
+		e.auth(http.HandlerFunc(e.dispatch)).ServeHTTP(w, r)
+		return
+	}
+	e.dispatch(w, r)
+}
+
+// dispatch routes a request by protocol version and session (§4.7.1).
+func (e *routeEntry) dispatch(w http.ResponseWriter, r *http.Request) {
+	info := authz.FromContext(r.Context())
+	var pk peeked
+	if r.Method == http.MethodPost {
+		body, err := readBody(w, r, e.maxBody, e.readTimeout)
+		if err != nil {
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			} else {
+				http.Error(w, "reading request body failed", http.StatusBadRequest)
+			}
+			return
+		}
+		pk = parseBody(body)
+	}
+
+	if r.Header.Get("MCP-Protocol-Version") >= config.ProtocolVersion20260728 {
+		e.serveStateless(w, r, info, pk)
+		return
+	}
+	if r.Header.Get("Mcp-Session-Id") == "" {
+		e.serveInitialize(w, r, info, pk)
+		return
+	}
+	e.serveSession(w, r, info, pk)
+}
+
+// serveInitialize handles an old-protocol request without session: only
+// initialize is accepted (D19); it sets up the session (§4.1).
+func (e *routeEntry) serveInitialize(w http.ResponseWriter, r *http.Request, info *authz.Info, pk peeked) {
+	if r.Method != http.MethodPost || pk.batch || pk.method != "initialize" || !pk.isCall() {
+		http.Error(w, "Bad Request: requests without a session must be initialize", http.StatusBadRequest)
+		return
+	}
+	var params mcp.InitializeParams
+	if len(pk.params) > 0 && json.Unmarshal(pk.params, &params) != nil {
+		http.Error(w, "Bad Request: invalid initialize params", http.StatusBadRequest)
+		return
+	}
+	sess, err := e.route.NewSession(r.Context(), proxy.SessionParams{ID: rand.Text(), Auth: info, Initialize: &params})
+	if err != nil {
+		e.setupError(w, pk.id, err)
+		return
+	}
+	end := sess.Begin()
+	defer func() {
+		end()
+		if !sess.Attached() {
+			sess.Close(errors.New("session not established"))
+		}
+	}()
+	ctx := context.WithValue(r.Context(), sessionKey{}, sess)
+	e.serveGuarded(w, r.WithContext(ctx), info, pk, e.stateful, sess.CancelRequest, nil)
+}
+
+// serveSession handles an old-protocol request of an existing session.
+func (e *routeEntry) serveSession(w http.ResponseWriter, r *http.Request, info *authz.Info, pk peeked) {
+	sess := e.route.Session(r.Header.Get("Mcp-Session-Id"))
+	if sess == nil {
+		// Unknown or closed: the SDK answers 404 (D17).
+		e.stateful.ServeHTTP(w, r)
+		return
+	}
+	if info != nil {
+		switch v := sess.UpdateCredential(r.Context(), info); v.Action {
+		case inspect.Deny:
+			insufficientScope(w, e.metadataURL, verdictMessage(v, "token change denied by policy"))
+			return
+		case inspect.Terminate:
+			http.Error(w, "session terminated", http.StatusNotFound)
+			return
+		}
+	}
+	end := sess.Begin()
+	defer end()
+	e.serveGuarded(w, r, info, pk, e.stateful, sess.CancelRequest, nil)
+}
+
+// serveStateless handles a 2026-07-28 request (§4.7.2).
+func (e *routeEntry) serveStateless(w http.ResponseWriter, r *http.Request, info *authz.Info, pk peeked) {
+	if r.Method != http.MethodPost {
+		e.stateless.ServeHTTP(w, r) // 405
+		return
+	}
+	connID, _ := r.Context().Value(connIDKey{}).(string)
+	q, err := e.route.Stateless(r.Context(), proxy.RequestInfo{ConnID: connID, Auth: info, Method: pk.method})
+	if err != nil {
+		var de *proxy.CredentialDeniedError
+		if errors.As(err, &de) {
+			insufficientScope(w, e.metadataURL, de.Message)
+			return
+		}
+		e.setupError(w, pk.id, err)
+		return
+	}
+	ctx := context.WithValue(r.Context(), statelessKey{}, q)
+	e.serveGuarded(w, r.WithContext(ctx), info, pk, e.stateless, q.CancelRequest, q.EndListen)
+}
+
+// serveGuarded serves r with h behind the write guard and the stream
+// deadline of the request's token (§6.1).
+func (e *routeEntry) serveGuarded(w http.ResponseWriter, r *http.Request, info *authz.Info, pk peeked,
+	h http.Handler, cancelRequest func(string), endListen func()) {
+	var expiry time.Time
+	if info != nil {
+		expiry = info.Expiry
+	}
+	g := newGuardWriter(w, expiry)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	a := deadlineActions{cancelCtx: cancel, endListen: endListen}
+	switch {
+	case r.Method == http.MethodGet:
+		a.kind = streamGET
+	case pk.method == "subscriptions/listen" && endListen != nil:
+		a.kind = streamListen
+	case pk.isCall():
+		a.kind = streamRequest
+		a.id = pk.id
+		id := idString(pk.id)
+		a.cancelReq = func() { cancelRequest(id) }
+	}
+	stop := armDeadline(g, expiry, e.closeMargin, a)
+	defer stop()
+	h.ServeHTTP(g, r.WithContext(ctx))
+}
+
+// setupError maps the proxy core's set-up errors to HTTP responses.
+func (e *routeEntry) setupError(w http.ResponseWriter, id json.RawMessage, err error) {
+	var re *proxy.RejectedError
+	switch {
+	case errors.Is(err, proxy.ErrUnavailable):
+		http.Error(w, "back end not available", http.StatusServiceUnavailable)
+	case errors.Is(err, proxy.ErrNoCommonVersion):
+		http.Error(w, "Bad Request: unsupported protocol version", http.StatusBadRequest)
+	case errors.As(err, &re):
+		jsonrpcError(w, http.StatusForbidden, id, inspect.CodeDenied, re.Message, nil)
+	default:
+		e.logger.Error("setting up the request failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
+}
+
+func verdictMessage(v inspect.Verdict, def string) string {
+	if v.Error != nil && v.Error.Message != "" {
+		return v.Error.Message
+	}
+	return def
+}
