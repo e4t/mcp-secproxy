@@ -15,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,6 +32,9 @@ const (
 	EnvStderr    = "TB_STDERR"     // line written to stderr at start-up
 	EnvExitAfter = "TB_EXIT_AFTER" // exit after this duration
 	EnvFail      = "TB_FAIL"       // "1": exit immediately with status 3
+	// EnvInteractive "1" adds tools exercising server-to-client traffic:
+	// ask, sample, roots, rootscount, progress, addtool, touch.
+	EnvInteractive = "TB_INTERACTIVE"
 )
 
 // Env returns the environment for a test back end with the given settings,
@@ -72,10 +76,17 @@ func run() error {
 		name = "testbackend"
 	}
 	opts := &mcp.ServerOptions{
-		Instructions: "Use `tool0` first.",
-		HasTools:     true,
-		HasPrompts:   true,
-		HasResources: true,
+		Instructions:     "Use `tool0` first.",
+		HasTools:         true,
+		HasPrompts:       true,
+		HasResources:     true,
+		SubscribeHandler: func(context.Context, *mcp.SubscribeRequest) error { return nil },
+		UnsubscribeHandler: func(context.Context, *mcp.UnsubscribeRequest) error {
+			return nil
+		},
+		RootsListChangedHandler: func(context.Context, *mcp.RootsListChangedRequest) {
+			rootsChanged.Add(1)
+		},
 	}
 	if v := os.Getenv(EnvVersions); v != "" {
 		opts.SupportedProtocolVersions = strings.Split(v, ",")
@@ -115,6 +126,10 @@ func run() error {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, Text: "key=value"}}}, nil
 		})
 
+	if os.Getenv(EnvInteractive) == "1" {
+		addInteractiveTools(s)
+	}
+
 	if os.Getenv(EnvBadTool) == "1" {
 		// The SDK refuses to register an invalid tool, so inject it into the
 		// tools/list result instead.
@@ -129,4 +144,80 @@ func run() error {
 		})
 	}
 	return s.Run(context.Background(), &mcp.StdioTransport{})
+}
+
+// rootsChanged counts notifications/roots/list_changed received.
+var rootsChanged atomic.Int32
+
+func textResult(format string, args ...any) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(format, args...)}}}
+}
+
+// addInteractiveTools adds tools that exercise server-to-client traffic.
+func addInteractiveTools(s *mcp.Server) {
+	obj := map[string]any{"type": "object"}
+	add := func(name string, h mcp.ToolHandler) { s.AddTool(&mcp.Tool{Name: name, InputSchema: obj}, h) }
+
+	// ask: elicits a name from the client.
+	add("ask", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := req.Session.Elicit(ctx, &mcp.ElicitParams{
+			Message: "What is your name?",
+			RequestedSchema: map[string]any{"type": "object",
+				"properties": map[string]any{"name": map[string]any{"type": "string"}}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return textResult("%s %v", res.Action, res.Content["name"]), nil
+	})
+	// sample: asks the client's model for a completion.
+	add("sample", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := req.Session.CreateMessage(ctx, &mcp.CreateMessageParams{
+			MaxTokens: 10,
+			Messages:  []*mcp.SamplingMessage{{Role: "user", Content: &mcp.TextContent{Text: "hi"}}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return textResult("%s", res.Content.(*mcp.TextContent).Text), nil
+	})
+	// roots: lists the client's roots.
+	add("roots", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := req.Session.ListRoots(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		var uris []string
+		for _, r := range res.Roots {
+			uris = append(uris, r.URI)
+		}
+		return textResult("%s", strings.Join(uris, ",")), nil
+	})
+	// rootscount: reports how many roots/list_changed notifications arrived.
+	add("rootscount", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return textResult("%d", rootsChanged.Load()), nil
+	})
+	// progress: sends two progress notifications and a log message.
+	add("progress", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if tok := req.Params.GetProgressToken(); tok != nil {
+			for i := 1; i <= 2; i++ {
+				req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{ProgressToken: tok, Progress: float64(i), Total: 2})
+			}
+		}
+		req.Session.Log(ctx, &mcp.LoggingMessageParams{Level: "info", Data: "working"})
+		return textResult("done"), nil
+	})
+	// addtool: adds a tool at run time (the SDK sends tools/list_changed).
+	add("addtool", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.AddTool(&mcp.Tool{Name: "added", InputSchema: obj},
+			func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return textResult("added called"), nil
+			})
+		return textResult("ok"), nil
+	})
+	// touch: reports an update of the test resource to subscribers.
+	add("touch", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.ResourceUpdated(ctx, &mcp.ResourceUpdatedNotificationParams{URI: "file:///etc/test.conf"})
+		return textResult("ok"), nil
+	})
 }

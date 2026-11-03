@@ -128,7 +128,7 @@ func (b *Backend) probeVersion(ctx context.Context, v string) (*Catalog, error) 
 			if err != nil {
 				return nil, fmt.Errorf("listing tools: %w", err)
 			}
-			if reason := validateTool(t); reason != "" {
+			if reason := ValidateTool(t); reason != "" {
 				cat.InvalidTools[t.Name] = reason
 				continue
 			}
@@ -182,11 +182,11 @@ func stripUnsupported(caps *mcp.ServerCapabilities) *mcp.ServerCapabilities {
 	return &c
 }
 
-// validateTool reports why a tool cannot be offered, or "" if it can. It
+// ValidateTool reports why a tool cannot be offered, or "" if it can. It
 // registers the tool on a throw-away server: the SDK's AddTool panics on
 // invalid schemas (G11), so this catches exactly the cases that would crash
 // the proxy when mirroring the tool later.
-func validateTool(t *mcp.Tool) (reason string) {
+func ValidateTool(t *mcp.Tool) (reason string) {
 	defer func() {
 		if r := recover(); r != nil {
 			reason = fmt.Sprint(r)

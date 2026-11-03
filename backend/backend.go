@@ -73,6 +73,7 @@ type OpenOptions struct {
 // Instance is a running back-end process with its MCP client session.
 type Instance struct {
 	backend string
+	client  *mcp.Client
 	session *mcp.ClientSession
 
 	done      chan struct{}
@@ -104,7 +105,7 @@ func (b *Backend) Open(ctx context.Context, opts OpenOptions) (*Instance, error)
 	if err != nil {
 		return nil, fmt.Errorf("back end %s: connecting: %w", b.cfg.Name, err)
 	}
-	inst := &Instance{backend: b.cfg.Name, session: session, done: make(chan struct{})}
+	inst := &Instance{backend: b.cfg.Name, client: client, session: session, done: make(chan struct{})}
 	b.emit(inspect.BackendEvent{Kind: inspect.InstanceStarted, Message: "back-end instance started",
 		Details: map[string]string{"protocol_version": inst.ProtocolVersion()}})
 	go func() {
@@ -122,6 +123,9 @@ func (b *Backend) emit(e inspect.BackendEvent) {
 		b.events(e)
 	}
 }
+
+// Client returns the MCP client of the instance.
+func (i *Instance) Client() *mcp.Client { return i.client }
 
 // Session returns the MCP client session to the back end.
 func (i *Instance) Session() *mcp.ClientSession { return i.session }
