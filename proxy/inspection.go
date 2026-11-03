@@ -27,7 +27,7 @@ var errDropped = errors.New("notification dropped by the inspector")
 // Terminate become JSON-RPC errors with the proxy's codes (D31); for
 // notifications they yield errDropped. An inspector failure or an invalid
 // verdict is treated as Deny (fail closed).
-func (s *Session) inspectValue(ctx context.Context, m *inspect.Message, v any) (any, error) {
+func (s *peer) inspectValue(ctx context.Context, m *inspect.Message, v any) (any, error) {
 	payload, err := marshalValue(v)
 	if err != nil {
 		return nil, internalError("marshalling %s: %v", m.Method, err)
@@ -57,13 +57,13 @@ func (s *Session) inspectValue(ctx context.Context, m *inspect.Message, v any) (
 }
 
 // reject turns a Deny or Terminate verdict into the error to return.
-func (s *Session) reject(m *inspect.Message, v inspect.Verdict) error {
+func (s *peer) reject(m *inspect.Message, v inspect.Verdict) error {
 	if v.Action == inspect.Terminate {
 		reason := "session terminated by policy"
 		if v.Error != nil && v.Error.Message != "" {
 			reason = v.Error.Message
 		}
-		go s.Close(fmt.Errorf("inspector: %s", reason))
+		go s.terminate(fmt.Errorf("inspector: %s", reason))
 		if m.Kind == inspect.Notification {
 			return errDropped
 		}
@@ -77,7 +77,7 @@ func (s *Session) reject(m *inspect.Message, v inspect.Verdict) error {
 
 // inspectError lets the inspector see an error response. Allow (and Modify,
 // which cannot change an error) pass the original error on.
-func (s *Session) inspectError(ctx context.Context, m *inspect.Message, err error) error {
+func (s *peer) inspectError(ctx context.Context, m *inspect.Message, err error) error {
 	m.Error = rpcError(err)
 	verdict, ierr := s.ins.Inspect(ctx, s, m)
 	if ierr == nil {
@@ -188,7 +188,7 @@ func meta(p mcp.Params) mcp.Meta {
 
 // recoverPanic turns a panic in a middleware into an internal error for the
 // peer, so that a bug affects one message rather than the whole process.
-func (s *Session) recoverPanic(method string, err *error) {
+func (s *peer) recoverPanic(method string, err *error) {
 	if r := recover(); r != nil {
 		s.logger.Error("panic while handling a message", "method", method, "panic", r, "stack", string(debug.Stack()))
 		*err = internalError("internal error handling %s", method)

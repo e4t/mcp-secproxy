@@ -52,6 +52,7 @@ type recorder struct {
 	open     func() error
 	cred     func(inspect.CredentialUpdate) (inspect.Verdict, error)
 	updates  []inspect.CredentialUpdate
+	starts   int // back-end instances started
 }
 
 func (r *recorder) OnCredentialUpdate(_ context.Context, _ inspect.SessionContext, u inspect.CredentialUpdate) (inspect.Verdict, error) {
@@ -62,6 +63,20 @@ func (r *recorder) OnCredentialUpdate(_ context.Context, _ inspect.SessionContex
 		return r.cred(u)
 	}
 	return inspect.Allowed, nil
+}
+
+func (r *recorder) OnBackendEvent(_ context.Context, _ string, e inspect.BackendEvent) {
+	if e.Kind == inspect.InstanceStarted {
+		r.mu.Lock()
+		r.starts++
+		r.mu.Unlock()
+	}
+}
+
+func (r *recorder) startCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.starts
 }
 
 func (r *recorder) updateCount() int {
@@ -121,7 +136,7 @@ func newTestRoute(t *testing.T, ins inspect.Inspector, settings map[string]strin
 			Stderr:         config.StderrDiscard,
 		},
 	}
-	cache := backend.NewCache([]*config.Backend{cfg}, backend.CacheOptions{Allowed: bothVersions, Logger: quietLogger()})
+	cache := backend.NewCache([]*config.Backend{cfg}, backend.CacheOptions{Allowed: bothVersions, Inspector: ins, Logger: quietLogger()})
 	cache.ProbeAll(context.Background())
 	opts := RouteOptions{
 		Backend: "fs", Cache: cache, Inspector: ins, Logger: quietLogger(),

@@ -77,7 +77,7 @@ func (s *Session) frontMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 
 // inspectParams inspects the params of a client-to-server request and
 // returns them, possibly modified.
-func (s *Session) inspectParams(ctx context.Context, method string, req mcp.Request) (mcp.Params, error) {
+func (s *peer) inspectParams(ctx context.Context, method string, req mcp.Request) (mcp.Params, error) {
 	m := &inspect.Message{Direction: inspect.ClientToServer, Kind: inspect.Request,
 		Method: method, ID: requestID(req), Backend: s.route.opts.Backend}
 	v, err := s.inspectValue(ctx, m, req.GetParams())
@@ -88,7 +88,7 @@ func (s *Session) inspectParams(ctx context.Context, method string, req mcp.Requ
 }
 
 // inspectResult inspects the result of a client-to-server request.
-func (s *Session) inspectResult(ctx context.Context, method string, req mcp.Request, params mcp.Params, res mcp.Result) (mcp.Result, error) {
+func (s *peer) inspectResult(ctx context.Context, method string, req mcp.Request, params mcp.Params, res mcp.Result) (mcp.Result, error) {
 	reqPayload, _ := marshalValue(params)
 	m := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Response,
 		Method: method, ID: requestID(req), Request: reqPayload, Backend: s.route.opts.Backend}
@@ -101,7 +101,7 @@ func (s *Session) inspectResult(ctx context.Context, method string, req mcp.Requ
 
 // inspectBackendError lets the inspector see an error response of the back
 // end.
-func (s *Session) inspectBackendError(ctx context.Context, method string, req mcp.Request, params mcp.Params, err error) error {
+func (s *peer) inspectBackendError(ctx context.Context, method string, req mcp.Request, params mcp.Params, err error) error {
 	reqPayload, _ := marshalValue(params)
 	m := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Response,
 		Method: method, ID: requestID(req), Request: reqPayload, Backend: s.route.opts.Backend}
@@ -129,6 +129,9 @@ func (s *Session) forwardCall(ctx context.Context, method string, req mcp.Reques
 	case "completion/complete":
 		res, err = cs.Complete(ctx, p.(*mcp.CompleteParams))
 	}
+	// Notifications the back end sent before its response (e.g. progress)
+	// must reach the client before the response does.
+	s.inst.AwaitNotifications(ctx)
 	if err != nil {
 		return nil, s.inspectBackendError(ctx, method, req, p, err)
 	}

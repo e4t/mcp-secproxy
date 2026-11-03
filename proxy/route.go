@@ -68,7 +68,10 @@ type Route struct {
 	opts RouteOptions
 
 	mu       sync.Mutex
-	sessions map[string]*Session
+	sessions map[string]*Session // stateful sessions by ID
+	bindings map[string]*binding // stateless back ends by connection + identity
+
+	unsubscribe func()
 }
 
 // NewRoute creates a route.
@@ -79,8 +82,17 @@ func NewRoute(opts RouteOptions) *Route {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Route{opts: opts, sessions: map[string]*Session{}}
+	r := &Route{opts: opts, sessions: map[string]*Session{}, bindings: map[string]*binding{}}
+	r.unsubscribe = opts.Cache.OnUpdate(func(e *backend.Entry) {
+		if e.Backend.Name() == opts.Backend {
+			r.catalogUpdated(e)
+		}
+	})
+	return r
 }
+
+// Close detaches the route from the cache. Sessions are not affected.
+func (r *Route) Close() { r.unsubscribe() }
 
 // Name returns the name of the route's back end.
 func (r *Route) Name() string { return r.opts.Backend }

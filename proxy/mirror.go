@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,7 +21,9 @@ import (
 // */list_changed to exactly this session when it changes. Requests are
 // answered by the forwarding middleware, never by the mirror's handlers.
 type mirror struct {
-	s *Session
+	srv    *mcp.Server
+	cs     *mcp.ClientSession
+	logger *slog.Logger
 
 	mu        sync.Mutex
 	tools     map[string]string // name → JSON definition
@@ -29,83 +32,112 @@ type mirror struct {
 	templates map[string]string // URI template → JSON definition
 }
 
-func (m *mirror) init(s *Session) {
-	m.s = s
+func (m *mirror) init(srv *mcp.Server, cs *mcp.ClientSession, logger *slog.Logger) {
+	m.srv, m.cs, m.logger = srv, cs, logger
 	m.tools, m.prompts = map[string]string{}, map[string]string{}
 	m.resources, m.templates = map[string]string{}, map[string]string{}
 }
 
-// sync re-lists everything from the back-end instance and applies the
-// differences to the front server.
+// sync re-lists everything from the back-end instance (stateful sessions)
+// and applies the differences to the front server.
 func (m *mirror) sync(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s := m.s
-	cs := s.inst.Session()
+	cat, err := liveCatalog(ctx, m.cs)
+	if err != nil {
+		return err
+	}
+	m.syncCatalog(cat)
+	return nil
+}
+
+// liveCatalog lists the catalog of a back-end instance.
+func liveCatalog(ctx context.Context, cs *mcp.ClientSession) (*backend.Catalog, error) {
 	caps := cs.InitializeResult().Capabilities
 	if caps == nil {
 		caps = &mcp.ServerCapabilities{}
 	}
-
+	cat := &backend.Catalog{Capabilities: caps}
 	if caps.Tools != nil {
-		want := map[string]*mcp.Tool{}
 		for t, err := range cs.Tools(ctx, nil) {
 			if err != nil {
-				return fmt.Errorf("listing tools: %w", err)
+				return nil, fmt.Errorf("listing tools: %w", err)
 			}
-			if reason := backend.ValidateTool(t); reason != "" {
-				s.logger.Warn("skipping invalid tool", "tool", t.Name, "reason", reason)
-				continue
+			if backend.ValidateTool(t) == "" {
+				cat.Tools = append(cat.Tools, t)
 			}
-			want[t.Name] = t
 		}
-		apply(m.tools, want, func(t *mcp.Tool) error {
-			return guard(func() { s.srv.AddTool(t, unreachableTool) })
-		}, func(names ...string) { s.srv.RemoveTools(names...) }, s)
 	}
 	if caps.Prompts != nil {
-		want := map[string]*mcp.Prompt{}
 		for p, err := range cs.Prompts(ctx, nil) {
 			if err != nil {
-				return fmt.Errorf("listing prompts: %w", err)
+				return nil, fmt.Errorf("listing prompts: %w", err)
 			}
-			want[p.Name] = p
+			cat.Prompts = append(cat.Prompts, p)
 		}
-		apply(m.prompts, want, func(p *mcp.Prompt) error {
-			return guard(func() { s.srv.AddPrompt(p, unreachablePrompt) })
-		}, func(names ...string) { s.srv.RemovePrompts(names...) }, s)
 	}
 	if caps.Resources != nil {
-		want := map[string]*mcp.Resource{}
 		for r, err := range cs.Resources(ctx, nil) {
 			if err != nil {
-				return fmt.Errorf("listing resources: %w", err)
+				return nil, fmt.Errorf("listing resources: %w", err)
 			}
-			want[r.URI] = r
+			cat.Resources = append(cat.Resources, r)
 		}
-		apply(m.resources, want, func(r *mcp.Resource) error {
-			return guard(func() { s.srv.AddResource(r, unreachableResource) })
-		}, func(uris ...string) { s.srv.RemoveResources(uris...) }, s)
-
-		wantT := map[string]*mcp.ResourceTemplate{}
 		for r, err := range cs.ResourceTemplates(ctx, nil) {
 			if err != nil {
-				return fmt.Errorf("listing resource templates: %w", err)
+				return nil, fmt.Errorf("listing resource templates: %w", err)
 			}
-			wantT[r.URITemplate] = r
+			cat.ResourceTemplates = append(cat.ResourceTemplates, r)
 		}
-		apply(m.templates, wantT, func(r *mcp.ResourceTemplate) error {
-			return guard(func() { s.srv.AddResourceTemplate(r, unreachableResource) })
-		}, func(uris ...string) { s.srv.RemoveResourceTemplates(uris...) }, s)
 	}
-	return nil
+	return cat, nil
+}
+
+// syncCatalog applies the differences between the mirror and cat to the
+// front server. Stateless listen streams are synced from the catalog cache
+// (§4.7.2): their lists do not depend on any back-end instance.
+func (m *mirror) syncCatalog(cat *backend.Catalog) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cat == nil {
+		return
+	}
+	tools := map[string]*mcp.Tool{}
+	for _, t := range cat.Tools {
+		tools[t.Name] = t
+	}
+	apply(m.tools, tools, func(t *mcp.Tool) error {
+		return guard(func() { m.srv.AddTool(t, unreachableTool) })
+	}, func(names ...string) { m.srv.RemoveTools(names...) }, m.logger)
+
+	prompts := map[string]*mcp.Prompt{}
+	for _, p := range cat.Prompts {
+		prompts[p.Name] = p
+	}
+	apply(m.prompts, prompts, func(p *mcp.Prompt) error {
+		return guard(func() { m.srv.AddPrompt(p, unreachablePrompt) })
+	}, func(names ...string) { m.srv.RemovePrompts(names...) }, m.logger)
+
+	resources := map[string]*mcp.Resource{}
+	for _, r := range cat.Resources {
+		resources[r.URI] = r
+	}
+	apply(m.resources, resources, func(r *mcp.Resource) error {
+		return guard(func() { m.srv.AddResource(r, unreachableResource) })
+	}, func(uris ...string) { m.srv.RemoveResources(uris...) }, m.logger)
+
+	templates := map[string]*mcp.ResourceTemplate{}
+	for _, r := range cat.ResourceTemplates {
+		templates[r.URITemplate] = r
+	}
+	apply(m.templates, templates, func(r *mcp.ResourceTemplate) error {
+		return guard(func() { m.srv.AddResourceTemplate(r, unreachableResource) })
+	}, func(uris ...string) { m.srv.RemoveResourceTemplates(uris...) }, m.logger)
 }
 
 // apply brings the mirrored set have in line with want: entries that are
 // new or changed are (re-)added, entries that disappeared are removed.
 // Unchanged entries are left alone, so that the SDK does not announce
 // spurious changes.
-func apply[T any](have map[string]string, want map[string]T, add func(T) error, remove func(...string), s *Session) {
+func apply[T any](have map[string]string, want map[string]T, add func(T) error, remove func(...string), logger *slog.Logger) {
 	var gone []string
 	for k := range have {
 		if _, ok := want[k]; !ok {
@@ -124,7 +156,7 @@ func apply[T any](have map[string]string, want map[string]T, add func(T) error, 
 			continue
 		}
 		if err := add(v); err != nil {
-			s.logger.Warn("cannot mirror entry", "key", k, "error", err)
+			logger.Warn("cannot mirror entry", "key", k, "error", err)
 			continue
 		}
 		have[k] = string(def)

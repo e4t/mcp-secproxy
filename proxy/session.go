@@ -5,13 +5,11 @@ package proxy
 
 import (
 	"context"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/e4t/mcp-secproxy/authz"
 	"github.com/e4t/mcp-secproxy/backend"
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
@@ -21,16 +19,8 @@ import (
 // single-back-end route: a per-session front server (D10) and one back-end
 // instance. It implements inspect.SessionContext.
 type Session struct {
-	id     string
-	route  *Route
-	ins    inspect.Inspector
-	logger *slog.Logger
-	entry  *backend.Entry // cache entry at session start
-
-	clientName, clientVersion string
-	protocolVersion           string // toward the client (= toward the back end, D21)
-	auth                      atomic.Pointer[authz.Info]
-	values                    sync.Map
+	peer
+	entry *backend.Entry // cache entry at session start
 
 	srv  *mcp.Server
 	inst *backend.Instance
@@ -54,18 +44,19 @@ var _ inspect.SessionContext = (*Session)(nil)
 
 func newSession(r *Route, p SessionParams, e *backend.Entry) *Session {
 	s := &Session{
-		id:     p.ID,
-		route:  r,
-		ins:    r.opts.Inspector,
-		logger: r.opts.Logger.With("route", r.opts.Backend, "session", p.ID),
+		peer: peer{
+			id:     p.ID,
+			route:  r,
+			ins:    r.opts.Inspector,
+			logger: r.opts.Logger.With("route", r.opts.Backend, "session", p.ID),
+		},
 		entry:  e,
 		closed: make(chan struct{}),
 	}
+	s.terminate = s.Close
 	if init := p.Initialize; init != nil {
 		s.protocolVersion = init.ProtocolVersion
-		if init.ClientInfo != nil {
-			s.clientName, s.clientVersion = init.ClientInfo.Name, init.ClientInfo.Version
-		}
+		s.setClientInfo(init.ClientInfo)
 	}
 	if p.Auth != nil {
 		s.auth.Store(p.Auth)
@@ -116,7 +107,7 @@ func (s *Session) start(ctx context.Context, init *mcp.InitializeParams, version
 	}
 	s.srv = mcp.NewServer(info, opts)
 	s.srv.AddReceivingMiddleware(s.frontMiddleware)
-	s.mirror.init(s)
+	s.mirror.init(s.srv, inst.Session(), s.logger)
 	if err := s.mirror.sync(ctx); err != nil {
 		inst.Close()
 		return err
@@ -218,29 +209,3 @@ func (s *Session) Close(reason error) {
 		close(s.closed)
 	})
 }
-
-// SessionContext implementation.
-
-func (s *Session) ID() string                   { return s.id }
-func (s *Session) Route() string                { return s.route.opts.Backend }
-func (s *Session) Auth() *authz.Info            { return s.auth.Load() }
-func (s *Session) ClientInfo() (string, string) { return s.clientName, s.clientVersion }
-func (s *Session) ProtocolVersion() string      { return s.protocolVersion }
-func (s *Session) Values() *sync.Map            { return &s.values }
-
-// VisibleCatalog returns the back end's cached catalog for the session's
-// protocol version. In M1 list filtering is done per response by the
-// inspector, so this is the unfiltered catalog.
-func (s *Session) VisibleCatalog(backendName string) *inspect.Catalog {
-	if backendName != s.route.opts.Backend {
-		return nil
-	}
-	e := s.route.opts.Cache.Get(backendName)
-	if c := e.Catalog(s.protocolVersion); c != nil {
-		return c.Inspect(backendName)
-	}
-	return nil
-}
-
-// Terminate closes the session asynchronously.
-func (s *Session) Terminate(reason error) { go s.Close(reason) }

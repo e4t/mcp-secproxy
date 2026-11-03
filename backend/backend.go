@@ -75,6 +75,7 @@ type Instance struct {
 	backend string
 	client  *mcp.Client
 	session *mcp.ClientSession
+	barrier *notificationBarrier
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -98,14 +99,18 @@ func (b *Backend) Open(ctx context.Context, opts OpenOptions) (*Instance, error)
 		info = ClientInfo
 	}
 	client := mcp.NewClient(info, opts.ClientOptions)
+	barrier := newNotificationBarrier()
+	// The barrier's middleware is added last, so it runs first (outermost).
 	client.AddReceivingMiddleware(opts.ReceivingMiddleware...)
+	client.AddReceivingMiddleware(barrier.middleware)
 	client.AddSendingMiddleware(opts.SendingMiddleware...)
 
-	session, err := client.Connect(ctx, transport, &mcp.ClientSessionOptions{ProtocolVersion: opts.ProtocolVersion})
+	session, err := client.Connect(ctx, &countingTransport{Transport: transport, barrier: barrier},
+		&mcp.ClientSessionOptions{ProtocolVersion: opts.ProtocolVersion})
 	if err != nil {
 		return nil, fmt.Errorf("back end %s: connecting: %w", b.cfg.Name, err)
 	}
-	inst := &Instance{backend: b.cfg.Name, client: client, session: session, done: make(chan struct{})}
+	inst := &Instance{backend: b.cfg.Name, client: client, session: session, barrier: barrier, done: make(chan struct{})}
 	b.emit(inspect.BackendEvent{Kind: inspect.InstanceStarted, Message: "back-end instance started",
 		Details: map[string]string{"protocol_version": inst.ProtocolVersion()}})
 	go func() {
@@ -123,6 +128,12 @@ func (b *Backend) emit(e inspect.BackendEvent) {
 		b.events(e)
 	}
 }
+
+// AwaitNotifications blocks until all notifications the back end sent so far
+// have been handled by the receiving middleware. Call it after a request
+// returns, before answering the client: the SDK may deliver a response
+// before notifications that preceded it (see notificationBarrier).
+func (i *Instance) AwaitNotifications(ctx context.Context) { i.barrier.Wait(ctx) }
 
 // Client returns the MCP client of the instance.
 func (i *Instance) Client() *mcp.Client { return i.client }

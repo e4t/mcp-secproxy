@@ -74,6 +74,7 @@ type Cache struct {
 	entries map[string]*Entry // by back-end name
 	state   map[string]*probeState
 	order   []string // back-end names in configuration order
+	subs    map[*func(*Entry)]struct{}
 }
 
 type probeState struct {
@@ -97,7 +98,8 @@ func NewCache(backends []*config.Backend, opts CacheOptions) *Cache {
 	if opts.Parallel <= 0 {
 		opts.Parallel = 4
 	}
-	c := &Cache{opts: opts, ctx: context.Background(), entries: map[string]*Entry{}, state: map[string]*probeState{}}
+	c := &Cache{opts: opts, ctx: context.Background(), entries: map[string]*Entry{}, state: map[string]*probeState{},
+		subs: map[*func(*Entry)]struct{}{}}
 	c.setBackends(backends)
 	return c
 }
@@ -116,6 +118,21 @@ func (c *Cache) setBackends(backends []*config.Backend) {
 		c.entries[name] = &Entry{Backend: b}
 		c.state[name] = &probeState{}
 		c.order = append(c.order, name)
+	}
+}
+
+// OnUpdate registers fn to be called with every new entry after a probe or
+// re-probe, e.g. to propagate catalog changes to clients. It returns a
+// function that removes the registration.
+func (c *Cache) OnUpdate(fn func(*Entry)) (remove func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := &fn
+	c.subs[key] = struct{}{}
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.subs, key)
 	}
 }
 
@@ -357,5 +374,14 @@ func (c *Cache) report(ctx context.Context, name string, e *Entry, events []insp
 		for _, v := range e.Result.Supported {
 			c.opts.Inspector.OnCatalog(ctx, name, e.Result.Catalogs[v].Inspect(name))
 		}
+	}
+	c.mu.Lock()
+	subs := make([]func(*Entry), 0, len(c.subs))
+	for fn := range c.subs {
+		subs = append(subs, *fn)
+	}
+	c.mu.Unlock()
+	for _, fn := range subs {
+		fn(e)
 	}
 }

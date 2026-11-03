@@ -424,10 +424,12 @@ treated as one client-side session:
 2. Requests answerable from the catalog cache (`server/discover`, `tools/list`,
    `prompts/list`, `resources/list`, `resources/templates/list`) are served from the cache
    (§4.8.2a) and pass the inspector like any other response; they do not start a back end.
-3. The first request that needs a back end (e.g. `tools/call`, `resources/read`, `prompts/get`,
-   `subscriptions/listen`) starts it: `Inspector.OnSessionOpen` → spawn → back client connect
-   with the request's protocol version (D21). Later requests on the same connection reuse it;
-   concurrent HTTP/2 streams share it (the back end handles concurrent requests).
+3. The first request of a `(connection, client identity)` opens the binding
+   (`Inspector.OnSessionOpen`). The first request that needs a back end (`tools/call`,
+   `resources/read`, `prompts/get`, `completion/complete`, a resource subscription of a listen
+   stream) starts it: spawn → back client connect with the request's protocol version (D21).
+   Later requests on the same connection reuse it; concurrent HTTP/2 streams share it (the back
+   end handles concurrent requests).
 4. `getServer` returns a fresh `mcp.Server` per request (stateless handler, called once per
    request, §4.6); its forwarding middleware routes to the connection's back end.
 5. **Connection closed** (by the client, a network failure, or the server's idle timeout) →
@@ -435,6 +437,28 @@ treated as one client-side session:
    back end immediately, `OnSessionClose`. There is nothing to resume for stateless clients.
 6. Token rules (§6.1) apply per request/stream as before; the connection's back end is also
    stopped when the inspector terminates the session.
+7. **Listen streams follow the catalog cache, not a back-end instance.** Under HTTP/1.1 a
+   client's long-lived `subscriptions/listen` POST occupies its own connection, so its tool calls
+   run on other connections and hence other back-end instances (D12). Per-instance changes (e.g.
+   a tool added by a call) are per-connection state, which stateless clients cannot see anyway
+   (SEP-2567: lists must not depend on prior calls; lists are served from the cache, D26).
+   Therefore a listen stream's front server mirrors the **cached catalog**: a back end's
+   `*/list_changed` (from any instance) invalidates the cache; when the re-probe changes the
+   catalog, the mirrors of all listen streams of the route are updated and the SDK sends
+   `*/list_changed` on them. A listen stream without resource subscriptions starts no back end;
+   resource subscriptions are forwarded to the binding's back end, whose `resources/updated`
+   reach the listen stream. The mirror is filled before the SDK attaches the request (the front
+   end passes the method in `RequestInfo`), because the SDK's debounced list-change notification
+   would otherwise announce the initial entries; after the SDK acknowledges the subscription,
+   a catch-up sync applies changes that happened in between.
+
+**Ordering of back-end notifications.** The SDK's JSON-RPC connection hands responses to the
+waiting call directly from its read loop but queues incoming notifications for a handler
+goroutine, so a response can overtake notifications sent before it (e.g. progress of the same
+request). The back-end wrapper counts notifications as they are read and as their handling
+finishes; before answering the client, the core waits until all notifications read so far have
+been handled (`Instance.AwaitNotifications`, bounded by a short timeout). This applies to
+stateful and stateless forwarding.
 
 Inspector `SessionContext` for stateless traffic: `ID()` is a proxy-generated ID per
 `(connection, client identity)` back end; `OnSessionOpen/OnSessionClose` bracket that back-end

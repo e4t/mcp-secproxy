@@ -32,6 +32,10 @@ const (
 	EnvStderr    = "TB_STDERR"     // line written to stderr at start-up
 	EnvExitAfter = "TB_EXIT_AFTER" // exit after this duration
 	EnvFail      = "TB_FAIL"       // "1": exit immediately with status 3
+	// EnvToolsFile names a file holding the number of tools; read at
+	// start-up, it overrides EnvTools (lets tests change the catalog
+	// between probes).
+	EnvToolsFile = "TB_TOOLS_FILE"
 	// EnvInteractive "1" adds tools exercising server-to-client traffic:
 	// ask, sample, roots, rootscount, progress, addtool, touch.
 	EnvInteractive = "TB_INTERACTIVE"
@@ -101,6 +105,13 @@ func run() error {
 	n := 2
 	if v, err := strconv.Atoi(os.Getenv(EnvTools)); err == nil {
 		n = v
+	}
+	if f := os.Getenv(EnvToolsFile); f != "" {
+		if data, err := os.ReadFile(f); err == nil {
+			if v, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				n = v
+			}
+		}
 	}
 	for i := 0; i < n; i++ {
 		tool := fmt.Sprintf("tool%d", i)
