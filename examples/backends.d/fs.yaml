@@ -1,0 +1,29 @@
+# Example back end (one file per MCP server, docs/configuration.md).
+# Only the resource and the command are required.
+
+name: fs                              # default: file name without extension
+namespace: fs                         # endpoint /mcp/fs; default: the server's name
+expose:
+  path: true
+cache_ttl: 0s                         # 0: catalog re-probed only on list_changed / SIGHUP
+instructions:
+  mode: passthrough                   # passthrough | replace | append | drop
+  # text: |
+  #   Curated instructions ...
+
+auth:
+  resource: https://mcp.example.com/mcp/fs   # canonical URI; required in the token's aud
+  # resource_metadata_url defaults to
+  # https://mcp.example.com/.well-known/oauth-protected-resource/mcp/fs
+  required_scopes: [mcp]
+
+backend:
+  type: stdio
+  command: /usr/bin/mcp-server-filesystem
+  args: [/srv/data]
+  env:                                # nothing is inherited from the proxy
+    LANG: C.UTF-8
+  workdir: /srv/data
+  terminate_after: 5s
+  max_line_length: 16MiB
+  stderr: log                         # log | discard

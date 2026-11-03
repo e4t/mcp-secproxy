@@ -1,5 +1,17 @@
 # Milestone M1 — Implementation Plan
 
+**Status: completed (2026-11-03).** All work packages are implemented; tests were written with
+each package (WP8). Deviations from the plan, all reflected in `DESIGN.md`:
+
+- Stateless listen streams follow the catalog cache rather than a back-end instance (§4.7.2);
+  a listen stream starts a back end only for resource subscriptions.
+- A notification barrier restores the order of back-end notifications and responses, which the
+  SDK's JSON-RPC connection may deliver out of order (§4.7.2).
+- The session deadline is `exp − close_margin/2`, so streams of the same token are cut first
+  (§6.1); the read timeout is applied per request body (§7.1).
+- Lists are not paginated (complete lists, no cursors), which satisfies "pagination after
+  inspection" (D40).
+
 Scope (D55, `DESIGN.md` §9a): **single-back-end routes** with the full core — HTTP front end
 with TLS and OAuth2 (reference JWT/JWKS verifier, D53), dispatcher for old/new protocol
 versions, back-end lifecycle, probing and catalog cache, end-to-end version negotiation with

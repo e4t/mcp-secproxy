@@ -79,6 +79,8 @@ re-checked against `v1.8.0-87-g12e768b` and `v1.8.0-113-gc15e86b` (pinned, D35);
 | D53 | **Reference token verifier**: real JWT access-token (RFC 9068) implementation of `authz.TokenVerifier` with a JWKS-backed `KeyProvider` (`go-jose/v4`), algorithm allow-list, `iss`/`aud`/time checks (§9a). |
 | D54 | **Inspectors are compiled in**; M1 ships a **pass-through** inspector. A policy-driven inspector using the **Open Policy Agent** follows later (§9a). |
 | D55 | **Milestones**: M1 single-back-end routes with full core (HTTP/TLS/auth, dispatcher, lifecycle, probing/cache, versions, token deadlines, pass-through inspector); M2 aggregated routes; M3 cancel and replay, insist detection, metrics (§9a). |
+| D56 | **Token form**: access tokens must be signed JWTs (opaque tokens are not supported). The `typ` header may be `at+jwt`, `application/at+jwt`, `JWT` or absent; other types are rejected. Protection against token confusion (RFC 8725) relies on the exact audience check (route resource), issuer, `exp`/`sub` and the algorithm allow-list; accepting a missing `typ` adds no risk beyond the generic `JWT`. A `client_id`/`azp` claim is **not required**; without it the client identity is `(iss, sub)` only (§6). |
+| D57 | **Stateless clients see the catalog, not per-instance state**: lists and listen-stream change notifications for 2026-07-28 clients follow the catalog cache (SEP-2567, D26). Changes a back end makes for one instance only (e.g. tools added by a call) are not visible to stateless clients; back ends whose lists change without `list_changed` need `cache_ttl` (§4.7.2). |
 
 Further terms (see also §0): *client* = the MCP client connecting to the proxy; *front session* =
 `*mcp.ServerSession` facing the client; *back session* = `*mcp.ClientSession` facing a back-end
@@ -1505,7 +1507,7 @@ pass-through inspector. Later a policy-driven inspector based on the Open Policy
 JSON `Message.Payload`, `authz.Info` and `SessionContext.VisibleCatalog` (§5) map directly to an
 OPA `input` document, and `Verdict` to the policy decision.
 
-**Token verifier (D53).** A real reference implementation of `authz.TokenVerifier` for JWT access
+**Token verifier (D53, D56).** A real reference implementation of `authz.TokenVerifier` for JWT access
 tokens (RFC 9068): signature check against a JWKS-backed `KeyProvider` (keys from `jwks_uri`, or
 discovered via the issuer's RFC 8414 / OIDC metadata; periodic refresh and rate-limited refresh on
 unknown `kid`), allow-list of algorithms (never `none` or symmetric `HS*`), `iss`, `aud` = route

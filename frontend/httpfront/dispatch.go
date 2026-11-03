@@ -61,9 +61,10 @@ func newRouteEntry(r *proxy.Route, path, metadataURL string, auth func(http.Hand
 		return nil
 	}, &mcp.StreamableHTTPOptions{
 		// Replays messages on GET streams re-opened after a cut (§6.1).
-		EventStore:          mcp.NewMemoryEventStore(nil),
-		MaxRequestBodyBytes: e.maxBody,
-		Logger:              e.logger,
+		EventStore:                 mcp.NewMemoryEventStore(nil),
+		MaxRequestBodyBytes:        e.maxBody,
+		DisableLocalhostProtection: !cfg.HTTP.LocalhostRebindingProtection,
+		Logger:                     e.logger,
 	})
 	e.stateless = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
 		if q, ok := req.Context().Value(statelessKey{}).(*proxy.StatelessRequest); ok {
@@ -74,6 +75,7 @@ func newRouteEntry(r *proxy.Route, path, metadataURL string, auth func(http.Hand
 		Stateless:                    true,
 		PropagateRequestCancellation: true,
 		MaxRequestBodyBytes:          e.maxBody,
+		DisableLocalhostProtection:   !cfg.HTTP.LocalhostRebindingProtection,
 		Logger:                       e.logger,
 	})
 	return e

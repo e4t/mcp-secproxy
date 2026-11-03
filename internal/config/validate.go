@@ -207,6 +207,9 @@ func (c *Config) validateBackends(fail, warn func(string, ...any)) {
 			fail("%s: instructions.mode: must be passthrough, replace, append or drop, got %q", where, b.Instructions.Mode)
 		}
 
+		if b.FilterHiddenMentions {
+			warn("%s: filter_hidden_mentions is not supported yet (milestone M2) and is ignored", where)
+		}
 		if b.ElicitationReplay.Enabled {
 			warn("%s: elicitation_replay is not supported yet (milestone M3) and is ignored", where)
 		}

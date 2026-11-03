@@ -1,0 +1,36 @@
+# Example main configuration of mcp-secproxy (docs/configuration.md).
+# Only issuer, cert and key are required; everything else shows the default.
+
+listen: ":8443"
+
+tls:
+  enabled: true                       # --insecure-no-tls disables (loopback only)
+  cert: /etc/mcp-secproxy/tls.crt
+  key: /etc/mcp-secproxy/tls.key
+  min_version: "1.3"                  # "1.2" or "1.3"
+
+auth:
+  enabled: true                       # --insecure-no-auth disables (loopback only)
+  issuer: https://auth.example.com/realms/mcp
+  jwks_uri: ""                        # default: discovered from the issuer's metadata
+  algorithms: [RS256, ES256, EdDSA]   # never "none" or HS*
+  jwks_refresh: 1h
+  clock_skew: 0s
+  close_margin: 5s                    # streams/sessions close this long before token expiry
+
+http:
+  grace_period: 5m                    # idle stateful sessions stay resumable this long
+  idle_timeout: 120s
+  read_header_timeout: 10s
+  read_timeout: 30s                   # per request body
+  max_request_body: 4MiB
+  tcp_keepalive: { idle: 30s, interval: 10s, count: 3 }
+  localhost_rebinding_protection: true
+  supported_protocol_versions: ["2026-07-28", "2025-11-25"]
+  preferred_protocol_version: "2025-11-25"
+
+backends_dir: backends.d              # relative to this file
+
+inspector:
+  type: passthrough
+  settings: {}
