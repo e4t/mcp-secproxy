@@ -100,12 +100,20 @@ type InsistDetection struct {
 	Remember    time.Duration `yaml:"remember"`
 }
 
-// Aggregate is an aggregated route (D23). Not supported before milestone M2.
+// Aggregate is an aggregated route: several back ends ("members") behind one
+// endpoint with namespaced tools, prompts and resources (D23).
 type Aggregate struct {
-	Name    string    `yaml:"name"`
-	Path    string    `yaml:"path"`
+	Name string `yaml:"name"`
+	// Path is the endpoint, e.g. /mcp/all.
+	Path string `yaml:"path"`
+	// Members are back-end names; their order decides conflicting resource
+	// URIs (D39).
 	Members []string  `yaml:"members"`
 	Auth    RouteAuth `yaml:"auth"`
+	// Title and Description are reported in serverInfo (D60); the default
+	// description lists the members.
+	Title       string `yaml:"title"`
+	Description string `yaml:"description"`
 }
 
 // Inspector selects the compiled-in inspector (D54).

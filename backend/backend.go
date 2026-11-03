@@ -13,11 +13,12 @@ import (
 
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
+	"github.com/e4t/mcp-secproxy/internal/version"
 )
 
 // ClientInfo is the client implementation the proxy reports to back ends
 // unless the caller supplies its own.
-var ClientInfo = &mcp.Implementation{Name: "mcp-secproxy", Version: "0.1.0-dev"}
+var ClientInfo = &mcp.Implementation{Name: "mcp-secproxy", Version: version.Version}
 
 // Backend is a configured back-end MCP server (DESIGN.md §0). It starts
 // back-end instances; when and for whom is decided by the proxy core (§4.9).

@@ -77,14 +77,12 @@ func (c *Config) validate() error {
 
 	c.validateHTTP(fail)
 
-	if len(c.Aggregates) > 0 {
-		fail("aggregates: aggregated routes are not supported yet (milestone M2)")
-	}
 	if c.Inspector.Type == "" {
 		fail("inspector.type: must not be empty")
 	}
 
 	c.validateBackends(fail, warn)
+	c.validateAggregates(fail, warn)
 	return errors.Join(errs...)
 }
 
@@ -213,13 +211,13 @@ func (c *Config) validateBackends(fail, warn func(string, ...any)) {
 		if b.ElicitationReplay.Enabled {
 			warn("%s: elicitation_replay is not supported yet (milestone M3) and is ignored", where)
 		}
-		if !b.Expose.Path {
-			warn("%s: expose.path is false and aggregated routes are not supported yet, so back end %q is not reachable", where, b.Name)
+		if !b.Expose.Path && !c.isMember(b.Name) {
+			warn("%s: expose.path is false and back end %q is no member of an aggregate, so it is not reachable", where, b.Name)
 		}
 
 		c.validateProcess(b, fail)
 		if b.Expose.Path && c.Auth.Enabled {
-			c.validateRouteAuth(b, fail, warn)
+			c.validateRouteAuth(&b.Auth, b.RoutePath(), b.File, fail, warn)
 		}
 	}
 }
@@ -243,12 +241,68 @@ func (c *Config) validateProcess(b *Backend, fail func(string, ...any)) {
 	}
 }
 
+func (c *Config) isMember(backend string) bool {
+	for _, a := range c.Aggregates {
+		if slices.Contains(a.Members, backend) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateAggregates checks the aggregated routes (D23, D41).
+func (c *Config) validateAggregates(fail, warn func(string, ...any)) {
+	backends := map[string]*Backend{}
+	paths := map[string]string{}
+	for _, b := range c.Backends {
+		backends[b.Name] = b
+		if p := b.RoutePath(); p != "" && b.Expose.Path {
+			paths[p] = "back end " + b.Name
+		}
+	}
+	names := map[string]bool{}
+	for i := range c.Aggregates {
+		a := &c.Aggregates[i]
+		where := fmt.Sprintf("aggregates[%d]", i)
+		// TODO(M2 WP3): remove once aggregates are routed.
+		warn("%s: aggregated routes are not served yet and are ignored", where)
+		if !ValidNamespace(a.Name) {
+			fail("%s: name %q: only A-Z, a-z, 0-9, '_' and '-' are allowed", where, a.Name)
+		} else if names[a.Name] {
+			fail("%s: name %q is used twice", where, a.Name)
+		}
+		names[a.Name] = true
+		if !strings.HasPrefix(a.Path, "/") || strings.ContainsAny(a.Path, "?#") {
+			fail("%s: path %q: must be an absolute URL path", where, a.Path)
+		} else if other, dup := paths[a.Path]; dup {
+			fail("%s: path %q is already used by %s", where, a.Path, other)
+		} else {
+			paths[a.Path] = "aggregate " + a.Name
+		}
+		if len(a.Members) == 0 {
+			fail("%s: members: at least one back end is required", where)
+		}
+		seen := map[string]bool{}
+		for _, m := range a.Members {
+			if backends[m] == nil {
+				fail("%s: member %q is not a configured back end", where, m)
+			} else if seen[m] {
+				fail("%s: member %q is listed twice", where, m)
+			}
+			seen[m] = true
+		}
+		if c.Auth.Enabled {
+			c.validateRouteAuth(&a.Auth, a.Path, where, fail, warn)
+		}
+	}
+}
+
 // validateRouteAuth checks the per-route protected-resource settings (D20)
-// and derives the default RFC 9728 metadata URL.
-func (c *Config) validateRouteAuth(b *Backend, fail, warn func(string, ...any)) {
-	a := &b.Auth
+// and derives the default RFC 9728 metadata URL. routePath may be "" if not
+// known yet (default namespace).
+func (c *Config) validateRouteAuth(a *RouteAuth, routePath, where string, fail, warn func(string, ...any)) {
 	if a.Resource == "" {
-		fail("%s: auth.resource: required when auth is enabled", b.File)
+		fail("%s: auth.resource: required when auth is enabled", where)
 		return
 	}
 	u, err := url.Parse(a.Resource)
@@ -257,16 +311,16 @@ func (c *Config) validateRouteAuth(b *Backend, fail, warn func(string, ...any)) 
 		wantScheme = "http"
 	}
 	if err != nil || u.Host == "" || u.Fragment != "" || u.Scheme != wantScheme {
-		fail("%s: auth.resource: must be an absolute %s URL without fragment, got %q", b.File, wantScheme, a.Resource)
+		fail("%s: auth.resource: must be an absolute %s URL without fragment, got %q", where, wantScheme, a.Resource)
 		return
 	}
-	if p := b.RoutePath(); p != "" && strings.TrimSuffix(u.Path, "/") != p {
-		warn("%s: auth.resource path %q differs from the route path %q", b.File, u.Path, p)
+	if routePath != "" && strings.TrimSuffix(u.Path, "/") != routePath {
+		warn("%s: auth.resource path %q differs from the route path %q", where, u.Path, routePath)
 	}
 	if a.ResourceMetadataURL == "" {
 		a.ResourceMetadataURL = u.Scheme + "://" + u.Host + "/.well-known/oauth-protected-resource" + u.Path
 	} else if m, err := url.Parse(a.ResourceMetadataURL); err != nil || m.Host == "" || m.Scheme != wantScheme {
-		fail("%s: auth.resource_metadata_url: must be an absolute %s URL, got %q", b.File, wantScheme, a.ResourceMetadataURL)
+		fail("%s: auth.resource_metadata_url: must be an absolute %s URL, got %q", where, wantScheme, a.ResourceMetadataURL)
 	}
 }
 

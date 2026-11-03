@@ -173,7 +173,6 @@ func TestValidationErrors(t *testing.T) {
 		{"key lifetime", validMain + "request_state:\n  max_age: 40m\n", validBackend, "at least twice max_age"},
 		{"old version", validMain + "http:\n  supported_protocol_versions: [\"2025-06-18\"]\n  preferred_protocol_version: \"2025-06-18\"\n", validBackend, `"2025-06-18" is not supported`},
 		{"preferred not supported", validMain + "http:\n  supported_protocol_versions: [\"2026-07-28\"]\n", validBackend, "not in supported_protocol_versions"},
-		{"aggregates", validMain + "aggregates:\n  - name: all\n    path: /mcp/all\n    members: [fs]\n", validBackend, "not supported yet (milestone M2)"},
 		{"bad size", validMain + "http:\n  max_request_body: 4XB\n", validBackend, "invalid size"},
 		{"bad namespace", validMain, strings.Replace(validBackend, "namespace: fs", "namespace: f.s", 1), `namespace "f.s"`},
 		{"missing command", validMain, strings.Replace(validBackend, "  command: /usr/bin/some-mcp-server\n", "", 1), "backend.command: required"},
@@ -229,5 +228,52 @@ func TestParseByteSize(t *testing.T) {
 		if _, err := ParseByteSize(in); err == nil {
 			t.Errorf("ParseByteSize(%q): expected error", in)
 		}
+	}
+}
+
+func TestAggregates(t *testing.T) {
+	agg := func(body string) string { return validMain + "aggregates:\n" + body }
+	valid := agg(`  - name: all
+    path: /mcp/all
+    members: [fs, git]
+    title: All tools
+    auth:
+      resource: https://proxy.example/mcp/all
+`)
+	git := strings.Replace(strings.Replace(validBackend, "name: fs", "name: git", 1), "namespace: fs", "namespace: git", 1)
+	git = strings.Replace(git, "/mcp/fs", "/mcp/git", 1) + "expose:\n  path: false\n"
+	backends := map[string]string{"fs.yaml": validBackend, "git.yaml": git}
+
+	cfg, err := Load(writeConfig(t, valid, backends), Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, w := range cfg.Warnings {
+		// TODO(M2 WP3): no warnings at all once aggregates are routed.
+		if !strings.Contains(w, "not served yet") {
+			t.Errorf("unexpected warning (git is reachable through the aggregate): %v", w)
+		}
+	}
+	a := cfg.Aggregates[0]
+	if a.Title != "All tools" || a.Auth.ResourceMetadataURL != "https://proxy.example/.well-known/oauth-protected-resource/mcp/all" {
+		t.Errorf("aggregate: %+v", a)
+	}
+
+	for _, tc := range []struct{ name, main, want string }{
+		{"unknown member", agg("  - name: all\n    path: /mcp/all\n    members: [fs, nope]\n    auth: {resource: https://proxy.example/mcp/all}\n"), `member "nope" is not a configured back end`},
+		{"duplicate member", agg("  - name: all\n    path: /mcp/all\n    members: [fs, fs]\n    auth: {resource: https://proxy.example/mcp/all}\n"), `member "fs" is listed twice`},
+		{"no members", agg("  - name: all\n    path: /mcp/all\n    members: []\n    auth: {resource: https://proxy.example/mcp/all}\n"), "at least one back end"},
+		{"path collision", agg("  - name: all\n    path: /mcp/fs\n    members: [fs]\n    auth: {resource: https://proxy.example/mcp/fs}\n"), `path "/mcp/fs" is already used by back end fs`},
+		{"relative path", agg("  - name: all\n    path: mcp/all\n    members: [fs]\n    auth: {resource: https://proxy.example/mcp/all}\n"), "must be an absolute URL path"},
+		{"bad name", agg("  - name: a.b\n    path: /mcp/all\n    members: [fs]\n    auth: {resource: https://proxy.example/mcp/all}\n"), `name "a.b"`},
+		{"duplicate name", agg("  - name: all\n    path: /mcp/all\n    members: [fs]\n    auth: {resource: https://proxy.example/mcp/all}\n  - name: all\n    path: /mcp/all2\n    members: [fs]\n    auth: {resource: https://proxy.example/mcp/all2}\n"), "used twice"},
+		{"missing resource", agg("  - name: all\n    path: /mcp/all\n    members: [fs]\n"), "aggregates[0]: auth.resource: required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tc.main, backends), Overrides{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
 	}
 }
