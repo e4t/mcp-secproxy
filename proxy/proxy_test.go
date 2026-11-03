@@ -47,6 +47,7 @@ type recorder struct {
 	inspect.PassThrough
 	mu       sync.Mutex
 	messages []string // "direction kind method"
+	routed   []string // "direction kind method@backend"
 	closes   int
 	inspect  func(*inspect.Message) (inspect.Verdict, error)
 	open     func() error
@@ -95,6 +96,7 @@ func (r *recorder) OnSessionOpen(context.Context, inspect.SessionContext) error 
 func (r *recorder) Inspect(_ context.Context, _ inspect.SessionContext, m *inspect.Message) (inspect.Verdict, error) {
 	r.mu.Lock()
 	r.messages = append(r.messages, fmt.Sprintf("%v %v %s", m.Direction, m.Kind, m.Method))
+	r.routed = append(r.routed, fmt.Sprintf("%v %v %s@%s", m.Direction, m.Kind, m.Method, m.Backend))
 	r.mu.Unlock()
 	if r.inspect != nil {
 		return r.inspect(m)
@@ -112,6 +114,12 @@ func (r *recorder) seen(s string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Contains(r.messages, s)
+}
+
+func (r *recorder) seenRouted(s string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.routed, s)
 }
 
 func (r *recorder) closeCount() int {

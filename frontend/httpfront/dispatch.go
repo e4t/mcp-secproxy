@@ -26,9 +26,9 @@ type (
 	connIDKey    struct{}
 )
 
-// routeEntry is one single-back-end route of the routing table.
+// routeEntry is one path of the routing table.
 type routeEntry struct {
-	route       *proxy.Route
+	route       endpoint
 	path        string
 	metadataURL string // advertised in WWW-Authenticate
 	auth        func(http.Handler) http.Handler
@@ -40,7 +40,7 @@ type routeEntry struct {
 	logger      *slog.Logger
 }
 
-func newRouteEntry(r *proxy.Route, path, metadataURL string, auth func(http.Handler) http.Handler, s *Server) *routeEntry {
+func newRouteEntry(r endpoint, path, metadataURL string, auth func(http.Handler) http.Handler, s *Server) *routeEntry {
 	cfg := s.config()
 	e := &routeEntry{
 		route:       r,
@@ -55,7 +55,7 @@ func newRouteEntry(r *proxy.Route, path, metadataURL string, auth func(http.Hand
 		e.closeMargin = cfg.Auth.CloseMargin
 	}
 	e.stateful = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
-		if sess, ok := req.Context().Value(sessionKey{}).(*proxy.Session); ok {
+		if sess, ok := req.Context().Value(sessionKey{}).(session); ok {
 			return sess.Server()
 		}
 		return nil
@@ -131,7 +131,7 @@ func (e *routeEntry) serveInitialize(w http.ResponseWriter, r *http.Request, inf
 		http.Error(w, "Bad Request: invalid initialize params", http.StatusBadRequest)
 		return
 	}
-	sess, err := e.route.NewSession(r.Context(), proxy.SessionParams{ID: rand.Text(), Auth: info, Initialize: &params})
+	sess, err := e.route.newSession(r.Context(), proxy.SessionParams{ID: rand.Text(), Auth: info, Initialize: &params})
 	if err != nil {
 		e.setupError(w, pk.id, err)
 		return
@@ -149,7 +149,7 @@ func (e *routeEntry) serveInitialize(w http.ResponseWriter, r *http.Request, inf
 
 // serveSession handles an old-protocol request of an existing session.
 func (e *routeEntry) serveSession(w http.ResponseWriter, r *http.Request, info *authz.Info, pk peeked) {
-	sess := e.route.Session(r.Header.Get("Mcp-Session-Id"))
+	sess := e.route.session(r.Header.Get("Mcp-Session-Id"))
 	if sess == nil {
 		// Unknown or closed: the SDK answers 404 (D17).
 		e.stateful.ServeHTTP(w, r)

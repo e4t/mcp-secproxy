@@ -248,11 +248,8 @@ func TestAggregates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	for _, w := range cfg.Warnings {
-		// TODO(M2 WP3): no warnings at all once aggregates are routed.
-		if !strings.Contains(w, "not served yet") {
-			t.Errorf("unexpected warning (git is reachable through the aggregate): %v", w)
-		}
+	if len(cfg.Warnings) != 0 {
+		t.Errorf("unexpected warnings (git is reachable through the aggregate): %v", cfg.Warnings)
 	}
 	a := cfg.Aggregates[0]
 	if a.Title != "All tools" || a.Auth.ResourceMetadataURL != "https://proxy.example/.well-known/oauth-protected-resource/mcp/all" {

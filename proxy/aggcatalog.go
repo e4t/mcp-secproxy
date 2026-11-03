@@ -48,6 +48,7 @@ type aggregateCatalog struct {
 	Instructions      string
 	Events            []memberEvent
 
+	members     []memberCatalog // in configuration order
 	byNamespace map[string]*memberCatalog
 	byName      map[string]*memberCatalog
 	uriOwner    map[string]string // resource URI → member (first match, D39)
@@ -55,8 +56,9 @@ type aggregateCatalog struct {
 }
 
 type templateOwner struct {
-	member string
-	match  func(string) bool
+	member   string
+	template string
+	match    func(string) bool
 }
 
 // aggregateIdentity configures the aggregate's serverInfo (D60).
@@ -68,6 +70,7 @@ type aggregateIdentity struct {
 // configuration order, which decides conflicting resource URIs (D39).
 func buildAggregateCatalog(id aggregateIdentity, members []memberCatalog) *aggregateCatalog {
 	a := &aggregateCatalog{
+		members:     members,
 		byNamespace: map[string]*memberCatalog{},
 		byName:      map[string]*memberCatalog{},
 		uriOwner:    map[string]string{},
@@ -130,7 +133,7 @@ func buildAggregateCatalog(id aggregateIdentity, members []memberCatalog) *aggre
 			templatePrefixes = append(templatePrefixes, prefixOwner{prefix, m.Name})
 			if tmpl, err := uritemplate.New(rt.URITemplate); err == nil {
 				re := tmpl.Regexp()
-				a.templates = append(a.templates, templateOwner{member: m.Name, match: re.MatchString})
+				a.templates = append(a.templates, templateOwner{member: m.Name, template: rt.URITemplate, match: re.MatchString})
 			}
 			cp := *rt
 			cp.Name = namespaced(m.Namespace, rt.Name)
@@ -212,6 +215,19 @@ func (a *aggregateCatalog) resolveURI(uri string) (*memberCatalog, bool) {
 	}
 	m := a.byName[name]
 	return m, m != nil && m.Catalog != nil
+}
+
+// resolveTemplate returns the member that offers a resource template (a
+// completion reference, which names the template itself), or else the
+// member serving the URI.
+func (a *aggregateCatalog) resolveTemplate(uri string) (*memberCatalog, bool) {
+	for _, t := range a.templates {
+		if t.template == uri {
+			m := a.byName[t.member]
+			return m, m != nil && m.Catalog != nil
+		}
+	}
+	return a.resolveURI(uri)
 }
 
 // literalPrefix is the part of a URI template before its first expression.

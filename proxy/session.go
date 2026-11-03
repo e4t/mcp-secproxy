@@ -20,6 +20,7 @@ import (
 // instance. It implements inspect.SessionContext.
 type Session struct {
 	peer
+	route *Route
 	entry *backend.Entry // cache entry at session start
 
 	srv  *mcp.Server
@@ -36,24 +37,27 @@ type Session struct {
 	rootsMu      sync.Mutex
 	rootsToggled bool
 
-	lifeMu sync.Mutex
-	life   lifecycle
+	life lifecycle
 }
 
 var _ inspect.SessionContext = (*Session)(nil)
 
 func newSession(r *Route, p SessionParams, e *backend.Entry) *Session {
 	s := &Session{
+		route: r,
 		peer: peer{
-			id:     p.ID,
-			route:  r,
-			ins:    r.opts.Inspector,
-			logger: r.opts.Logger.With("route", r.opts.Backend, "session", p.ID),
+			id:        p.ID,
+			routeName: r.opts.Backend,
+			backend:   r.opts.Backend,
+			ins:       r.opts.Inspector,
+			logger:    r.opts.Logger.With("route", r.opts.Backend, "session", p.ID),
 		},
 		entry:  e,
 		closed: make(chan struct{}),
 	}
 	s.terminate = s.Close
+	s.life.init(r.opts.GracePeriod, r.opts.CloseMargin, s.Close)
+	s.catalogFor = func(be string) *backend.Catalog { return r.catalogFor(s.protocolVersion)(be) }
 	if init := p.Initialize; init != nil {
 		s.protocolVersion = init.ProtocolVersion
 		s.setClientInfo(init.ClientInfo)
@@ -204,7 +208,7 @@ func (s *Session) watch(ss *mcp.ServerSession) {
 // once (OnSessionClose).
 func (s *Session) Close(reason error) {
 	s.closeOnce.Do(func() {
-		s.stopLifecycle()
+		s.life.stop()
 		s.route.remove(s.id)
 		if ss := s.ss.Load(); ss != nil {
 			ss.Close()

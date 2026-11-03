@@ -264,8 +264,6 @@ func (c *Config) validateAggregates(fail, warn func(string, ...any)) {
 	for i := range c.Aggregates {
 		a := &c.Aggregates[i]
 		where := fmt.Sprintf("aggregates[%d]", i)
-		// TODO(M2 WP3): remove once aggregates are routed.
-		warn("%s: aggregated routes are not served yet and are ignored", where)
 		if !ValidNamespace(a.Name) {
 			fail("%s: name %q: only A-Z, a-z, 0-9, '_' and '-' are allowed", where, a.Name)
 		} else if names[a.Name] {

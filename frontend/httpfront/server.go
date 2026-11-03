@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -42,15 +43,23 @@ type Server struct {
 	verifier authz.TokenVerifier // nil if auth is disabled
 	keys     *authz.JWKSProvider
 
-	mu     sync.Mutex
-	routes map[string]*proxy.Route // by back-end name
-	table  atomic.Pointer[routingTable]
+	mu         sync.Mutex
+	routes     map[string]*proxy.Route // by back-end name
+	aggregates map[string]*aggregateState
+	table      atomic.Pointer[routingTable]
 
 	conns   sync.Map // net.Conn → connection ID
 	connSeq atomic.Uint64
 
 	ready chan struct{} // closed when the listener accepts connections
 	addr  atomic.Value  // net.Addr of the listener
+}
+
+// aggregateState is an aggregated route with the configuration it was
+// created from.
+type aggregateState struct {
+	cfg config.Aggregate
+	agg *proxy.Aggregate
 }
 
 // routingTable maps request paths to routes and metadata documents.
@@ -77,10 +86,11 @@ func New(cfg *config.Config, ins inspect.Inspector, logger *slog.Logger, opts ..
 		opt(&o)
 	}
 	s := &Server{
-		logger: logger,
-		ins:    ins,
-		routes: map[string]*proxy.Route{},
-		ready:  make(chan struct{}),
+		logger:     logger,
+		ins:        ins,
+		routes:     map[string]*proxy.Route{},
+		aggregates: map[string]*aggregateState{},
+		ready:      make(chan struct{}),
 	}
 	s.cfg.Store(cfg)
 	s.table.Store(&routingTable{routes: map[string]*routeEntry{}, metadata: map[string]http.Handler{}})
@@ -221,8 +231,9 @@ func (s *Server) Reload(cfg *config.Config) error {
 	return nil
 }
 
-// rebuild recreates the routing table from the cache: one route per
-// available back end with its own endpoint (D41).
+// rebuild recreates the routing table from the cache and the configuration:
+// one route per available back end with its own endpoint (D41), and the
+// aggregated routes (D23).
 func (s *Server) rebuild() {
 	cfg := s.config()
 	s.mu.Lock()
@@ -257,21 +268,7 @@ func (s *Server) rebuild() {
 			s.routes[name] = r
 		}
 		path := "/mcp/" + ns
-		var auth func(http.Handler) http.Handler
-		if s.verifier != nil {
-			auth = authz.Middleware(s.verifier, authz.Options{
-				Resource:            b.Auth.Resource,
-				ResourceMetadataURL: b.Auth.ResourceMetadataURL,
-				RequiredScopes:      b.Auth.RequiredScopes,
-				ClockSkew:           cfg.Auth.ClockSkew,
-				CloseMargin:         cfg.Auth.CloseMargin,
-				Logger:              s.logger.With("route", name),
-			})
-			if u, err := url.Parse(b.Auth.ResourceMetadataURL); err == nil {
-				t.metadata[u.Path] = authz.MetadataHandler(b.Auth.Resource, cfg.Auth.Issuer, b.Auth.RequiredScopes)
-			}
-		}
-		t.routes[path] = newRouteEntry(r, path, b.Auth.ResourceMetadataURL, auth, s)
+		t.routes[path] = newRouteEntry(routeEndpoint{r}, path, b.Auth.ResourceMetadataURL, s.routeAuth(cfg, t, name, b.Auth), s)
 	}
 	for name, r := range s.routes {
 		if !seen[name] {
@@ -279,7 +276,72 @@ func (s *Server) rebuild() {
 			delete(s.routes, name)
 		}
 	}
+
+	seen = map[string]bool{}
+	for _, ac := range cfg.Aggregates {
+		seen[ac.Name] = true
+		st := s.aggregates[ac.Name]
+		if st == nil || !reflect.DeepEqual(st.cfg, ac) {
+			if st != nil {
+				st.agg.Close() // changed: running sessions continue
+			}
+			st = &aggregateState{cfg: ac, agg: proxy.NewAggregate(proxy.AggregateOptions{
+				Name:        ac.Name,
+				Title:       ac.Title,
+				Description: ac.Description,
+				Members:     ac.Members,
+				Cache:       s.cache,
+				Inspector:   s.ins,
+				Logger:      s.logger,
+				Allowed:     newestFirst(cfg.HTTP.SupportedProtocolVersions),
+				Preferred:   cfg.HTTP.PreferredProtocolVersion,
+				GracePeriod: cfg.HTTP.GracePeriod,
+				CloseMargin: s.closeMargin(cfg),
+			})}
+			s.aggregates[ac.Name] = st
+		}
+		t.routes[ac.Path] = newRouteEntry(aggregateEndpoint{st.agg}, ac.Path, ac.Auth.ResourceMetadataURL, s.routeAuth(cfg, t, ac.Name, ac.Auth), s)
+	}
+	for name, st := range s.aggregates {
+		if !seen[name] {
+			st.agg.Close()
+			delete(s.aggregates, name)
+		}
+	}
 	s.table.Store(t)
+}
+
+// routeAuth returns the authorization middleware of a route and registers
+// its protected-resource metadata (D20), or nil if auth is disabled.
+func (s *Server) routeAuth(cfg *config.Config, t *routingTable, name string, ra config.RouteAuth) func(http.Handler) http.Handler {
+	if s.verifier == nil {
+		return nil
+	}
+	if u, err := url.Parse(ra.ResourceMetadataURL); err == nil {
+		t.metadata[u.Path] = authz.MetadataHandler(ra.Resource, cfg.Auth.Issuer, ra.RequiredScopes)
+	}
+	return authz.Middleware(s.verifier, authz.Options{
+		Resource:            ra.Resource,
+		ResourceMetadataURL: ra.ResourceMetadataURL,
+		RequiredScopes:      ra.RequiredScopes,
+		ClockSkew:           cfg.Auth.ClockSkew,
+		CloseMargin:         cfg.Auth.CloseMargin,
+		Logger:              s.logger.With("route", name),
+	})
+}
+
+// endpoints returns all routes and aggregated routes.
+func (s *Server) endpoints() []endpoint {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]endpoint, 0, len(s.routes)+len(s.aggregates))
+	for _, r := range s.routes {
+		out = append(out, routeEndpoint{r})
+	}
+	for _, st := range s.aggregates {
+		out = append(out, aggregateEndpoint{st.agg})
+	}
+	return out
 }
 
 func (s *Server) closeMargin(cfg *config.Config) time.Duration {
@@ -320,26 +382,14 @@ func (s *Server) connState(c net.Conn, st http.ConnState) {
 	if !ok {
 		return
 	}
-	s.mu.Lock()
-	routes := make([]*proxy.Route, 0, len(s.routes))
-	for _, r := range s.routes {
-		routes = append(routes, r)
-	}
-	s.mu.Unlock()
-	for _, r := range routes {
-		r.ConnectionClosed(v.(string))
+	for _, e := range s.endpoints() {
+		e.ConnectionClosed(v.(string))
 	}
 }
 
 // closeAll closes all sessions and back-end bindings.
 func (s *Server) closeAll(reason error) {
-	s.mu.Lock()
-	routes := make([]*proxy.Route, 0, len(s.routes))
-	for _, r := range s.routes {
-		routes = append(routes, r)
-	}
-	s.mu.Unlock()
-	for _, r := range routes {
-		r.CloseAll(reason)
+	for _, e := range s.endpoints() {
+		e.CloseAll(reason)
 	}
 }

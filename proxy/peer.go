@@ -16,16 +16,23 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/e4t/mcp-secproxy/authz"
+	"github.com/e4t/mcp-secproxy/backend"
 	"github.com/e4t/mcp-secproxy/inspect"
 )
 
-// peer is what a stateful session and a stateless back-end binding have in
+// peer is what stateful sessions and stateless back-end bindings have in
 // common: the inspector's session context and the inspection of messages.
 type peer struct {
-	id     string
-	route  *Route
-	ins    inspect.Inspector
-	logger *slog.Logger
+	id        string
+	routeName string
+	// backend is the back end messages belong to by default; on aggregated
+	// routes each message names its member explicitly.
+	backend string
+	// catalogFor returns the catalog of a back end of the route as used by
+	// this peer, or nil if the back end is not part of the route.
+	catalogFor func(backend string) *backend.Catalog
+	ins        inspect.Inspector
+	logger     *slog.Logger
 
 	client          atomic.Pointer[clientInfo]
 	protocolVersion string // toward the client (= toward the back end, D21)
@@ -39,7 +46,7 @@ type peer struct {
 var _ inspect.SessionContext = (*peer)(nil)
 
 func (p *peer) ID() string        { return p.id }
-func (p *peer) Route() string     { return p.route.opts.Backend }
+func (p *peer) Route() string     { return p.routeName }
 func (p *peer) Auth() *authz.Info { return p.auth.Load() }
 func (p *peer) ClientInfo() (string, string) {
 	if c := p.client.Load(); c != nil {
@@ -50,14 +57,11 @@ func (p *peer) ClientInfo() (string, string) {
 func (p *peer) ProtocolVersion() string { return p.protocolVersion }
 func (p *peer) Values() *sync.Map       { return &p.values }
 
-// VisibleCatalog returns the back end's cached catalog for the protocol
-// version in use. In M1 list filtering is done per response by the
-// inspector, so this is the unfiltered catalog.
+// VisibleCatalog returns the back end's catalog for the protocol version in
+// use. List filtering is done per response by the inspector, so this is the
+// unfiltered catalog (filtered: M2 WP5).
 func (p *peer) VisibleCatalog(backendName string) *inspect.Catalog {
-	if backendName != p.route.opts.Backend {
-		return nil
-	}
-	if c := p.route.opts.Cache.Get(backendName).Catalog(p.protocolVersion); c != nil {
+	if c := p.catalogFor(backendName); c != nil {
 		return c.Inspect(backendName)
 	}
 	return nil

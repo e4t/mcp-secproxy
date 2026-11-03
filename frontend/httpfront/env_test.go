@@ -39,9 +39,10 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	resource = "https://proxy.test/mcp/fs"
-	v2025    = config.ProtocolVersion20251125
-	v2026    = config.ProtocolVersion20260728
+	resource    = "https://proxy.test/mcp/fs"
+	aggResource = "https://proxy.test/mcp/all"
+	v2025       = config.ProtocolVersion20251125
+	v2026       = config.ProtocolVersion20260728
 )
 
 func testLogger() *slog.Logger {
@@ -82,6 +83,9 @@ type envOptions struct {
 	settings    map[string]string // test back-end settings
 	preferred   string
 	closeMargin time.Duration
+	// aggregate adds a new-only back end "git" (no own endpoint) and an
+	// aggregate "all" of fs and git at /mcp/all.
+	aggregate bool
 }
 
 // env is a running proxy with a test authorization server and back end.
@@ -129,6 +133,25 @@ func newEnv(t *testing.T, o envOptions) *env {
 	}
 	os.Mkdir(filepath.Join(dir, "backends.d"), 0o755)
 	writeYAML(t, filepath.Join(dir, "backends.d", "fs.yaml"), backendCfg)
+	if o.aggregate {
+		writeYAML(t, filepath.Join(dir, "backends.d", "git.yaml"), map[string]any{
+			"name":      "git",
+			"namespace": "git",
+			"expose":    map[string]any{"path": false},
+			"backend": map[string]any{
+				"command":         os.Args[0],
+				"env":             testbackend.Env(map[string]string{testbackend.EnvVersions: v2026}),
+				"terminate_after": "2s",
+				"stderr":          "discard",
+			},
+		})
+		mainCfg["aggregates"] = []any{map[string]any{
+			"name":    "all",
+			"path":    "/mcp/all",
+			"members": []string{"fs", "git"},
+			"auth":    map[string]any{"resource": aggResource, "required_scopes": []string{"mcp"}},
+		}}
+	}
 	writeYAML(t, filepath.Join(dir, "secproxy.yaml"), mainCfg)
 
 	cfg, err := config.Load(filepath.Join(dir, "secproxy.yaml"), config.Overrides{})
@@ -205,8 +228,11 @@ func selfSignedCert(t *testing.T, dir string) (certFile, keyFile string, pool *x
 }
 
 // token returns a signed access token for the route; mod adjusts the claims.
-func (e *env) token(mod func(map[string]any)) string {
-	c := e.issuer.Claims(resource)
+func (e *env) token(mod func(map[string]any)) string { return e.tokenFor(resource, mod) }
+
+// tokenFor returns a signed access token for the resource aud.
+func (e *env) tokenFor(aud string, mod func(map[string]any)) string {
+	c := e.issuer.Claims(aud)
 	c["jti"] = rand.Text()
 	if mod != nil {
 		mod(c)
@@ -238,9 +264,15 @@ func (e *env) httpClient(token string) (*http.Client, *bearer) {
 // connect connects an SDK client with the given protocol version.
 func (e *env) connect(version string, opts *mcp.ClientOptions) (*mcp.ClientSession, *bearer) {
 	e.t.Helper()
-	hc, b := e.httpClient(e.token(nil))
+	return e.connectTo(e.url, e.token(nil), version, opts)
+}
+
+// connectTo connects an SDK client to endpoint with the given token.
+func (e *env) connectTo(endpoint, token, version string, opts *mcp.ClientOptions) (*mcp.ClientSession, *bearer) {
+	e.t.Helper()
+	hc, b := e.httpClient(token)
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "e2e-client", Version: "1.0"}, opts).Connect(context.Background(),
-		&mcp.StreamableClientTransport{Endpoint: e.url, HTTPClient: hc}, &mcp.ClientSessionOptions{ProtocolVersion: version})
+		&mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: hc}, &mcp.ClientSessionOptions{ProtocolVersion: version})
 	if err != nil {
 		e.t.Fatalf("Connect(%s): %v", version, err)
 	}

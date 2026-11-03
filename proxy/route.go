@@ -117,6 +117,17 @@ func (r *Route) CloseAll(reason error) {
 	wg.Wait()
 }
 
+// catalogFor returns a lookup of the route's cached catalog for protocol
+// version v (peer.catalogFor).
+func (r *Route) catalogFor(v string) func(string) *backend.Catalog {
+	return func(be string) *backend.Catalog {
+		if be != r.opts.Backend {
+			return nil
+		}
+		return r.opts.Cache.Get(be).Catalog(v)
+	}
+}
+
 // Name returns the name of the route's back end.
 func (r *Route) Name() string { return r.opts.Backend }
 
@@ -202,7 +213,7 @@ func (r *Route) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 	r.mu.Lock()
 	r.sessions[s.id] = s
 	r.mu.Unlock()
-	s.startLifecycle()
+	s.life.start(s.auth.Load())
 	opened = true
 	s.logger.Info("session opened", "protocol_version", version)
 	return s, nil

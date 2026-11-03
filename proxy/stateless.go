@@ -82,6 +82,7 @@ func (q *StatelessRequest) CancelRequest(id string) { q.b.inflight.cancel(id) }
 // instance is started only by the first request that needs one (§4.7.2).
 type binding struct {
 	peer
+	route       *Route
 	key, connID string
 	entry       *backend.Entry
 
@@ -159,9 +160,12 @@ func (r *Route) binding(key string, info RequestInfo, entry *backend.Entry) *bin
 	}
 	id := "c-" + rand.Text()[:12]
 	b := &binding{
+		route: r,
 		peer: peer{
 			id:              id,
-			route:           r,
+			routeName:       r.opts.Backend,
+			backend:         r.opts.Backend,
+			catalogFor:      r.catalogFor(config.ProtocolVersion20260728),
 			ins:             r.opts.Inspector,
 			logger:          r.opts.Logger.With("route", r.opts.Backend, "binding", id),
 			protocolVersion: config.ProtocolVersion20260728,
@@ -449,18 +453,7 @@ func (q *StatelessRequest) forwardCall(ctx context.Context, method string, req m
 	ctx, done := b.inflight.add(ctx, p, requestID(req))
 	defer done()
 
-	cs := inst.Session()
-	var res mcp.Result
-	switch method {
-	case "tools/call":
-		res, err = cs.CallTool(ctx, callToolParams(p))
-	case "prompts/get":
-		res, err = cs.GetPrompt(ctx, p.(*mcp.GetPromptParams))
-	case "resources/read":
-		res, err = cs.ReadResource(ctx, p.(*mcp.ReadResourceParams))
-	case "completion/complete":
-		res, err = cs.Complete(ctx, p.(*mcp.CompleteParams))
-	}
+	res, err := callBackend(ctx, inst.Session(), method, p)
 	// Notifications the back end sent before its response (e.g. progress)
 	// must reach the client before the response does.
 	inst.AwaitNotifications(ctx)
@@ -588,10 +581,10 @@ func (b *binding) backMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 
 func (b *binding) forwardNotification(ctx context.Context, method string, req mcp.Request) error {
 	if isListChanged(method) {
-		b.route.opts.Cache.Invalidate(b.route.opts.Backend, method)
+		b.route.opts.Cache.Invalidate(b.backend, method)
 	}
 	m := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Notification,
-		Method: method, Backend: b.route.opts.Backend}
+		Method: method, Backend: b.backend}
 	v, err := b.inspectValue(ctx, m, req.GetParams())
 	if errors.Is(err, errDropped) {
 		return nil

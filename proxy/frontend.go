@@ -78,9 +78,14 @@ func (s *Session) frontMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 // inspectParams inspects the params of a client-to-server request and
 // returns them, possibly modified.
 func (s *peer) inspectParams(ctx context.Context, method string, req mcp.Request) (mcp.Params, error) {
+	return s.inspectRequest(ctx, s.backend, method, requestID(req), req.GetParams())
+}
+
+// inspectRequest inspects client-to-server request params p for back end be.
+func (s *peer) inspectRequest(ctx context.Context, be, method, id string, p mcp.Params) (mcp.Params, error) {
 	m := &inspect.Message{Direction: inspect.ClientToServer, Kind: inspect.Request,
-		Method: method, ID: requestID(req), Backend: s.route.opts.Backend}
-	v, err := s.inspectValue(ctx, m, req.GetParams())
+		Method: method, ID: id, Backend: be}
+	v, err := s.inspectValue(ctx, m, p)
 	if err != nil {
 		return nil, err
 	}
@@ -89,9 +94,15 @@ func (s *peer) inspectParams(ctx context.Context, method string, req mcp.Request
 
 // inspectResult inspects the result of a client-to-server request.
 func (s *peer) inspectResult(ctx context.Context, method string, req mcp.Request, params mcp.Params, res mcp.Result) (mcp.Result, error) {
+	return s.inspectResponse(ctx, s.backend, method, requestID(req), params, res)
+}
+
+// inspectResponse inspects the result of a request with params to back end
+// be.
+func (s *peer) inspectResponse(ctx context.Context, be, method, id string, params mcp.Params, res mcp.Result) (mcp.Result, error) {
 	reqPayload, _ := marshalValue(params)
 	m := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Response,
-		Method: method, ID: requestID(req), Request: reqPayload, Backend: s.route.opts.Backend}
+		Method: method, ID: id, Request: reqPayload, Backend: be}
 	v, err := s.inspectValue(ctx, m, res)
 	if err != nil {
 		return nil, err
@@ -102,9 +113,15 @@ func (s *peer) inspectResult(ctx context.Context, method string, req mcp.Request
 // inspectBackendError lets the inspector see an error response of the back
 // end.
 func (s *peer) inspectBackendError(ctx context.Context, method string, req mcp.Request, params mcp.Params, err error) error {
+	return s.inspectErrorResponse(ctx, s.backend, method, requestID(req), params, err)
+}
+
+// inspectErrorResponse lets the inspector see an error response of back end
+// be to a request with params.
+func (s *peer) inspectErrorResponse(ctx context.Context, be, method, id string, params mcp.Params, err error) error {
 	reqPayload, _ := marshalValue(params)
 	m := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Response,
-		Method: method, ID: requestID(req), Request: reqPayload, Backend: s.route.opts.Backend}
+		Method: method, ID: id, Request: reqPayload, Backend: be}
 	return s.inspectError(ctx, m, err)
 }
 
@@ -117,18 +134,7 @@ func (s *Session) forwardCall(ctx context.Context, method string, req mcp.Reques
 	ctx, done := s.inflight.add(ctx, p, requestID(req))
 	defer done()
 
-	cs := s.inst.Session()
-	var res mcp.Result
-	switch method {
-	case "tools/call":
-		res, err = cs.CallTool(ctx, callToolParams(p))
-	case "prompts/get":
-		res, err = cs.GetPrompt(ctx, p.(*mcp.GetPromptParams))
-	case "resources/read":
-		res, err = cs.ReadResource(ctx, p.(*mcp.ReadResourceParams))
-	case "completion/complete":
-		res, err = cs.Complete(ctx, p.(*mcp.CompleteParams))
-	}
+	res, err := callBackend(ctx, s.inst.Session(), method, p)
 	// Notifications the back end sent before its response (e.g. progress)
 	// must reach the client before the response does.
 	s.inst.AwaitNotifications(ctx)
@@ -136,6 +142,21 @@ func (s *Session) forwardCall(ctx context.Context, method string, req mcp.Reques
 		return nil, s.inspectBackendError(ctx, method, req, p, err)
 	}
 	return s.inspectResult(ctx, method, req, p, res)
+}
+
+// callBackend sends a forwarded client request to a back-end instance.
+func callBackend(ctx context.Context, cs *mcp.ClientSession, method string, p mcp.Params) (mcp.Result, error) {
+	switch method {
+	case "tools/call":
+		return cs.CallTool(ctx, callToolParams(p))
+	case "prompts/get":
+		return cs.GetPrompt(ctx, p.(*mcp.GetPromptParams))
+	case "resources/read":
+		return cs.ReadResource(ctx, p.(*mcp.ReadResourceParams))
+	case "completion/complete":
+		return cs.Complete(ctx, p.(*mcp.CompleteParams))
+	}
+	return nil, internalError("cannot forward %s", method)
 }
 
 // forwardList answers a list request with the back end's complete list
@@ -202,7 +223,7 @@ func (s *Session) forwardList(ctx context.Context, method string, req mcp.Reques
 // notification is dropped.
 func (s *Session) forwardNotification(ctx context.Context, method string, req mcp.Request) error {
 	m := &inspect.Message{Direction: inspect.ClientToServer, Kind: inspect.Notification,
-		Method: method, Backend: s.route.opts.Backend}
+		Method: method, Backend: s.backend}
 	v, err := s.inspectValue(ctx, m, req.GetParams())
 	if errors.Is(err, errDropped) {
 		return nil

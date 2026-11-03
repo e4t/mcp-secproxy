@@ -199,3 +199,55 @@ func TestShutdownClosesSessions(t *testing.T) {
 	e.srv.closeAll(errors.New("test shutdown"))
 	waitFor(t, "session close at shutdown", func() bool { return e.rec.closeCount() == 1 })
 }
+
+func TestAggregateEndToEnd(t *testing.T) {
+	e := newEnv(t, envOptions{aggregate: true})
+	aggURL := e.base + "/mcp/all"
+	cs, _ := e.connectTo(aggURL, e.tokenFor(aggResource, nil), v2025, nil)
+	if got := cs.InitializeResult().ServerInfo.Name; got != "all" {
+		t.Errorf("serverInfo.name = %q", got)
+	}
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil || len(res.Tools) != 6 {
+		t.Fatalf("ListTools: %d tools, %v", len(res.Tools), err)
+	}
+	if got := callText(t, cs, "git.tool1"); got != "tool1 called" {
+		t.Errorf("git.tool1 = %q", got)
+	}
+	if got := callText(t, cs, "fs.tool0"); got != "tool0 called" {
+		t.Errorf("fs.tool0 = %q", got)
+	}
+
+	// The aggregate is its own protected resource (D20).
+	hc, _ := e.httpClient(e.token(nil)) // token for /mcp/fs
+	resp, err := hc.Post(aggURL, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("token of another route: status %d", resp.StatusCode)
+	}
+	resp, err = hc.Get(e.base + "/.well-known/oauth-protected-resource/mcp/all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	json.NewDecoder(resp.Body).Decode(&m)
+	resp.Body.Close()
+	if m["resource"] != aggResource {
+		t.Errorf("metadata %v", m)
+	}
+	// git has no endpoint of its own.
+	resp, err = hc.Get(e.base + "/mcp/git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("/mcp/git: status %d", resp.StatusCode)
+	}
+
+	cs.Close()
+	waitFor(t, "session close after DELETE", func() bool { return e.rec.closeCount() == 1 })
+}

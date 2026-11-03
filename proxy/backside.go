@@ -55,27 +55,18 @@ func (s *Session) forwardToClient(ctx context.Context, method string, req mcp.Re
 		return nil, internalError("client session not established")
 	}
 	m := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Request,
-		Method: method, ID: requestID(req), Backend: s.route.opts.Backend}
+		Method: method, ID: requestID(req), Backend: s.backend}
 	v, err := s.inspectValue(ctx, m, req.GetParams())
 	if err != nil {
 		return nil, err
 	}
 	p := v.(mcp.Params)
 
-	fctx := s.frontContext(ctx, nil)
-	var res mcp.Result
-	switch method {
-	case "sampling/createMessage":
-		res, err = ss.CreateMessageWithTools(fctx, p.(*mcp.CreateMessageWithToolsParams))
-	case "elicitation/create":
-		res, err = ss.Elicit(fctx, p.(*mcp.ElicitParams))
-	case "roots/list":
-		res, err = ss.ListRoots(fctx, p.(*mcp.ListRootsParams))
-	}
+	res, err := callClient(s.frontContext(ctx, nil), ss, method, p)
 
 	reqPayload, _ := marshalValue(p)
 	rm := &inspect.Message{Direction: inspect.ClientToServer, Kind: inspect.Response,
-		Method: method, ID: m.ID, Request: reqPayload, Backend: s.route.opts.Backend}
+		Method: method, ID: m.ID, Request: reqPayload, Backend: s.backend}
 	if err != nil {
 		return nil, s.inspectError(ctx, rm, err)
 	}
@@ -86,15 +77,28 @@ func (s *Session) forwardToClient(ctx context.Context, method string, req mcp.Re
 	return out.(mcp.Result), nil
 }
 
+// callClient sends a forwarded server-to-client request to the client.
+func callClient(ctx context.Context, ss *mcp.ServerSession, method string, p mcp.Params) (mcp.Result, error) {
+	switch method {
+	case "sampling/createMessage":
+		return ss.CreateMessageWithTools(ctx, p.(*mcp.CreateMessageWithToolsParams))
+	case "elicitation/create":
+		return ss.Elicit(ctx, p.(*mcp.ElicitParams))
+	case "roots/list":
+		return ss.ListRoots(ctx, p.(*mcp.ListRootsParams))
+	}
+	return nil, internalError("cannot forward %s", method)
+}
+
 // forwardNotificationToClient forwards a server-to-client notification; a
 // denied notification is dropped.
 func (s *Session) forwardNotificationToClient(ctx context.Context, method string, req mcp.Request) error {
 	if isListChanged(method) {
 		// The cache is invalidated regardless of the inspector's verdict.
-		s.route.opts.Cache.Invalidate(s.route.opts.Backend, method)
+		s.route.opts.Cache.Invalidate(s.backend, method)
 	}
 	m := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Notification,
-		Method: method, Backend: s.route.opts.Backend}
+		Method: method, Backend: s.backend}
 	v, err := s.inspectValue(ctx, m, req.GetParams())
 	if errors.Is(err, errDropped) {
 		return nil

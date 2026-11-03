@@ -14,7 +14,7 @@ import (
 	"github.com/e4t/mcp-secproxy/inspect"
 )
 
-func closedWithin(s *Session, d time.Duration) bool {
+func closedWithin(s interface{ Done() <-chan struct{} }, d time.Duration) bool {
 	select {
 	case <-s.Done():
 		return true
