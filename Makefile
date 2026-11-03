@@ -14,7 +14,7 @@ export GOCACHE     := $(CURDIR)/.gocache
 export GOFLAGS     := -modcacherw
 export GOTOOLCHAIN := local
 
-.PHONY: all build test vet fmt tidy vendor clean distclean
+.PHONY: all build test race vet fmt tidy vendor clean distclean
 
 all: build
 
@@ -23,6 +23,9 @@ build:
 
 test:
 	$(GO) test ./...
+
+race:
+	$(GO) test -race -count=1 ./...
 
 vet:
 	$(GO) vet ./...
