@@ -163,7 +163,7 @@ func (r *Route) Stateless(ctx context.Context, info RequestInfo) (*StatelessRequ
 		}
 		switch v := b.checkCredential(ctx, info.Auth, nil); v.Action {
 		case inspect.Allow:
-			return r.newStatelessRequest(entry, b, info.Method), nil
+			return r.newStatelessRequest(ctx, entry, b, info.Method), nil
 		case inspect.Terminate:
 			// The old back end ends; the request is served by a fresh one
 			// under the new credential.
@@ -197,6 +197,7 @@ func (r *Route) binding(key string, info RequestInfo, entry *backend.Entry) *bin
 			routeName:       r.opts.Backend,
 			backend:         r.opts.Backend,
 			catalogFor:      r.catalogFor(config.ProtocolVersion20260728),
+			filterHidden:    cacheFilterHidden(r.opts.Cache),
 			ins:             r.opts.Inspector,
 			logger:          r.opts.Logger.With("route", r.opts.Backend, "binding", id),
 			protocolVersion: config.ProtocolVersion20260728,
@@ -353,17 +354,19 @@ func (r *Route) statelessVersions(e *backend.Entry) []string {
 }
 
 // newStatelessRequest builds the per-request front server from the cache.
-func (r *Route) newStatelessRequest(e *backend.Entry, b *binding, method string) *StatelessRequest {
+func (r *Route) newStatelessRequest(ctx context.Context, e *backend.Entry, b *binding, method string) *StatelessRequest {
 	cat := e.Catalog(config.ProtocolVersion20260728)
 	if cat == nil {
 		cat = e.Catalog(e.Result.Supported[0])
 	}
 	cfg := e.Backend.Config()
 	opts := &mcp.ServerOptions{
-		Instructions:              instructions(cfg.Instructions, cat.Instructions),
 		Capabilities:              frontCapabilities(cat.Capabilities),
 		SupportedProtocolVersions: r.statelessVersions(e),
 		Logger:                    b.logger,
+	}
+	if presentsServer(method) {
+		opts.Instructions = b.filterInstructions(ctx, b.backend, instructions(cfg.Instructions, cat.Instructions))
 	}
 	q := &StatelessRequest{b: b, entry: e, host: b, cancel: b.inflight.cancel}
 	if cat.Capabilities != nil && cat.Capabilities.Resources != nil && cat.Capabilities.Resources.Subscribe {
@@ -391,6 +394,14 @@ func (q *StatelessRequest) prepareListen(method string) {
 		ls.mirror.syncCatalog(q.host.listenCatalog())
 		q.ls = ls
 	}
+}
+
+// presentsServer reports whether a stateless request with the given method
+// (empty if unknown) may be answered with serverInfo and instructions; only
+// then are they prepared (filtered and inspected, D50). Other responses
+// carry neither.
+func presentsServer(method string) bool {
+	return method == "" || method == "server/discover" || method == "initialize"
 }
 
 // ssKey is the context key of the per-request server session, so that
@@ -472,7 +483,7 @@ func (q *StatelessRequest) listFromCache(ctx context.Context, method string, req
 	case "resources/templates/list":
 		res = &mcp.ListResourceTemplatesResult{ResourceTemplates: append([]*mcp.ResourceTemplate{}, cat.ResourceTemplates...)}
 	}
-	return b.inspectResult(ctx, method, req, p, res)
+	return b.inspectResult(ctx, method, req, p, b.filterDescriptions(ctx, b.backend, res))
 }
 
 // forwardCall forwards a request to the binding's back end.

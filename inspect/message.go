@@ -78,6 +78,12 @@ type Message struct {
 	// Request always use the back end's original, unprefixed names and URIs
 	// (D40).
 	Backend string
+	// Synthetic is set for messages that do not exist on the wire: the proxy
+	// builds them to have the inspector evaluate the lists visible to the
+	// client (SessionContext.VisibleCatalog) and, on aggregated routes, each
+	// member's instructions section (D50). The verdict is applied like for
+	// a real message; Terminate ends the session.
+	Synthetic bool
 }
 
 // RPCError is a JSON-RPC error carried by an error response.

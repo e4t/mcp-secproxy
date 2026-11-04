@@ -301,7 +301,7 @@ func (a *Aggregate) NewSession(ctx context.Context, p SessionParams) (*AggSessio
 		// sessionless old → new mode follows in M3.
 		return nil, fmt.Errorf("%w: client requested %q", ErrNoCommonVersion, init.ProtocolVersion)
 	}
-	if err := s.start(init, version); err != nil {
+	if err := s.start(ctx, init, version); err != nil {
 		return nil, err
 	}
 

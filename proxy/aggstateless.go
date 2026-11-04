@@ -75,7 +75,7 @@ func (a *Aggregate) Stateless(ctx context.Context, info RequestInfo) (*Stateless
 		}
 		switch v := b.checkCredential(ctx, info.Auth, nil); v.Action {
 		case inspect.Allow:
-			return b.newRequest(info.Method), nil
+			return b.newRequest(ctx, info.Method), nil
 		case inspect.Terminate:
 			b.close(errors.New("inspector terminated the back end on a credential update"))
 			if attempt == 0 {
@@ -105,6 +105,7 @@ func (a *Aggregate) binding(key string, info RequestInfo) *aggBinding {
 			id:              id,
 			routeName:       a.opts.Name,
 			catalogFor:      a.statelessCatalogFor,
+			filterHidden:    cacheFilterHidden(a.opts.Cache),
 			ins:             a.opts.Inspector,
 			logger:          a.opts.Logger.With("binding", id),
 			protocolVersion: config.ProtocolVersion20260728,
@@ -301,21 +302,26 @@ func (b *aggBinding) cancel(id string) {
 }
 
 // newRequest builds the per-request front server from the merged cache.
-func (b *aggBinding) newRequest(method string) *StatelessRequest {
+func (b *aggBinding) newRequest(ctx context.Context, method string) *StatelessRequest {
 	a := b.agg
 	cat := a.statelessCat.Load()
 	opts := &mcp.ServerOptions{
-		Instructions:              cat.Instructions,
 		Capabilities:              aggregateFrontCapabilities(cat.Capabilities),
 		SupportedProtocolVersions: a.statelessVersions(),
 		Logger:                    b.logger,
+	}
+	info := &mcp.Implementation{Name: a.opts.Name, Title: a.opts.Title, Version: cat.ServerInfo.Version}
+	if presentsServer(method) {
+		// Instructions and serverInfo as presented to this client (D50).
+		shown := buildAggregateCatalog(a.identity(), b.presentMembers(ctx, cat.members, "server/discover"))
+		opts.Instructions, info = shown.Instructions, shown.ServerInfo
 	}
 	if c := cat.Capabilities.Resources; c != nil && c.Subscribe {
 		opts.SubscribeHandler = b.subscribe
 		opts.UnsubscribeHandler = b.unsubscribe
 	}
 	q := &StatelessRequest{host: b, cancel: b.cancel}
-	q.Server = mcp.NewServer(cat.ServerInfo, opts)
+	q.Server = mcp.NewServer(info, opts)
 	q.Server.AddReceivingMiddleware(b.middleware(q))
 	q.Server.AddSendingMiddleware(q.sendingMiddleware)
 	q.prepareListen(method)

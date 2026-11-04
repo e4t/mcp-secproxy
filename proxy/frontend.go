@@ -216,7 +216,7 @@ func (s *Session) forwardList(ctx context.Context, method string, req mcp.Reques
 	if err != nil {
 		return nil, s.inspectBackendError(ctx, method, req, p, err)
 	}
-	return s.inspectResult(ctx, method, req, p, res)
+	return s.inspectResult(ctx, method, req, p, s.filterDescriptions(ctx, s.backend, res))
 }
 
 // forwardNotification forwards a client-to-server notification; a denied

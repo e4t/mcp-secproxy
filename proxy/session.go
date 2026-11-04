@@ -58,6 +58,7 @@ func newSession(r *Route, p SessionParams, e *backend.Entry) *Session {
 	s.terminate = s.Close
 	s.life.init(r.opts.GracePeriod, r.opts.CloseMargin, s.Close)
 	s.catalogFor = func(be string) *backend.Catalog { return r.catalogFor(s.protocolVersion)(be) }
+	s.filterHidden = cacheFilterHidden(r.opts.Cache)
 	if init := p.Initialize; init != nil {
 		s.protocolVersion = init.ProtocolVersion
 		s.setClientInfo(init.ClientInfo)
@@ -95,7 +96,7 @@ func (s *Session) start(ctx context.Context, init *mcp.InitializeParams, version
 	res := inst.InitializeResult()
 	cfg := s.entry.Backend.Config()
 	opts := &mcp.ServerOptions{
-		Instructions:              instructions(cfg.Instructions, res.Instructions),
+		Instructions:              s.filterInstructions(ctx, s.backend, instructions(cfg.Instructions, res.Instructions)),
 		Capabilities:              frontCapabilities(res.Capabilities),
 		SupportedProtocolVersions: []string{s.protocolVersion},
 		GetSessionID:              func() string { return s.id },

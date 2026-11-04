@@ -32,6 +32,9 @@ const (
 	EnvStderr    = "TB_STDERR"     // line written to stderr at start-up
 	EnvExitAfter = "TB_EXIT_AFTER" // exit after this duration
 	EnvFail      = "TB_FAIL"       // "1": exit immediately with status 3
+	// EnvMentions "1": instructions and tool descriptions mention other
+	// tools in backquotes (filter_hidden_mentions, D50).
+	EnvMentions = "TB_MENTIONS"
 	// EnvToolsFile names a file holding the number of tools; read at
 	// start-up, it overrides EnvTools (lets tests change the catalog
 	// between probes).
@@ -79,8 +82,12 @@ func run() error {
 	if name == "" {
 		name = "testbackend"
 	}
+	instr := "Use `tool0` first."
+	if os.Getenv(EnvMentions) == "1" {
+		instr += "\n\nCall `tool1` for more."
+	}
 	opts := &mcp.ServerOptions{
-		Instructions:     "Use `tool0` first.",
+		Instructions:     instr,
 		HasTools:         true,
 		HasPrompts:       true,
 		HasResources:     true,
@@ -115,9 +122,13 @@ func run() error {
 	}
 	for i := 0; i < n; i++ {
 		tool := fmt.Sprintf("tool%d", i)
+		desc := "Test tool " + tool
+		if i > 0 && os.Getenv(EnvMentions) == "1" {
+			desc += ". Use after `tool0`."
+		}
 		s.AddTool(&mcp.Tool{
 			Name:        tool,
-			Description: "Test tool " + tool,
+			Description: desc,
 			InputSchema: map[string]any{"type": "object"},
 		}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: tool + " called"}}}, nil

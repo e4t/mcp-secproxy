@@ -101,6 +101,7 @@ func newAggSession(a *Aggregate, p SessionParams) *AggSession {
 	}
 	s.terminate = s.Close
 	s.catalogFor = s.memberCatalog
+	s.filterHidden = cacheFilterHidden(a.opts.Cache)
 	s.life.init(a.opts.GracePeriod, a.opts.CloseMargin, s.Close)
 	s.progress.init()
 	if init := p.Initialize; init != nil {
@@ -115,7 +116,7 @@ func newAggSession(a *Aggregate, p SessionParams) *AggSession {
 
 // start determines the members and their versions and creates the front
 // server from the merged catalog.
-func (s *AggSession) start(init *mcp.InitializeParams, version string) error {
+func (s *AggSession) start(ctx context.Context, init *mcp.InitializeParams, version string) error {
 	s.init = init
 	s.protocolVersion = version
 	for _, name := range s.agg.opts.Members {
@@ -137,10 +138,14 @@ func (s *AggSession) start(init *mcp.InitializeParams, version string) error {
 		return ErrUnavailable
 	}
 
-	cat := buildAggregateCatalog(s.agg.identity(), s.memberCatalogs())
+	members := s.memberCatalogs()
+	cat := buildAggregateCatalog(s.agg.identity(), members)
 	s.cat.Store(cat)
+	// Instructions and serverInfo as presented to this client (D50); they
+	// are sent once, with the initialize result.
+	shown := buildAggregateCatalog(s.agg.identity(), s.presentMembers(ctx, members, "initialize"))
 	opts := &mcp.ServerOptions{
-		Instructions:              cat.Instructions,
+		Instructions:              shown.Instructions,
 		Capabilities:              aggregateFrontCapabilities(cat.Capabilities),
 		SupportedProtocolVersions: []string{version},
 		GetSessionID:              func() string { return s.id },
@@ -150,7 +155,7 @@ func (s *AggSession) start(init *mcp.InitializeParams, version string) error {
 		opts.SubscribeHandler = s.subscribe
 		opts.UnsubscribeHandler = s.unsubscribe
 	}
-	s.srv = mcp.NewServer(cat.ServerInfo, opts)
+	s.srv = mcp.NewServer(shown.ServerInfo, opts)
 	s.srv.AddReceivingMiddleware(s.frontMiddleware)
 	s.mirror.init(s.srv, nil, s.logger)
 	s.mirror.syncCatalog(mirrorCatalog(cat))

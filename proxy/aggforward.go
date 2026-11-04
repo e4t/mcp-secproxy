@@ -222,7 +222,7 @@ func (s *peer) listMerged(ctx context.Context, ident aggregateIdentity, cat *agg
 		p, err := s.inspectRequest(ctx, mc.Name, method, id, req.GetParams())
 		if err == nil {
 			var res mcp.Result
-			res, err = s.inspectResponse(ctx, mc.Name, method, id, p, listResult(method, mc.Catalog))
+			res, err = s.inspectResponse(ctx, mc.Name, method, id, p, s.filterDescriptions(ctx, mc.Name, listResult(method, mc.Catalog)))
 			if err == nil {
 				part := mc
 				part.Catalog = catalogFromList(mc.Catalog, res)

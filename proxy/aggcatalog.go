@@ -27,6 +27,12 @@ type memberCatalog struct {
 	Instructions config.Instructions
 	// Catalog is nil if the member is not available; it is then omitted.
 	Catalog *backend.Catalog
+	// Section, if set, turns the member's configured instructions into its
+	// section (filters and inspector, D50); "" drops the section.
+	Section func(text string) string
+	// Invisible members have no entries visible to the client and are not
+	// listed in serverInfo.description (D50).
+	Invisible bool
 }
 
 // memberEvent is a back-end event found while aggregating.
@@ -140,10 +146,16 @@ func buildAggregateCatalog(id aggregateIdentity, members []memberCatalog) *aggre
 			a.ResourceTemplates = append(a.ResourceTemplates, &cp)
 		}
 
-		if text := instructions(m.Instructions, c.Instructions); text != "" {
+		text := instructions(m.Instructions, c.Instructions)
+		if m.Section != nil && text != "" {
+			text = m.Section(text)
+		}
+		if text != "" {
 			sections = append(sections, fmt.Sprintf("## %s (%s)\n%s", m.Namespace, serverLabel(c), rewriteCodeNames(text, rename)))
 		}
-		memberList = append(memberList, fmt.Sprintf("%s: %s", m.Namespace, serverLabel(c)))
+		if !m.Invisible {
+			memberList = append(memberList, fmt.Sprintf("%s: %s", m.Namespace, serverLabel(c)))
+		}
 	}
 
 	a.Capabilities = mergeCapabilities(caps)

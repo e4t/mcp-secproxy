@@ -84,6 +84,7 @@ re-checked against `v1.8.0-87-g12e768b` and `v1.8.0-113-gc15e86b` (pinned, D35);
 | D58 | **Lists in aggregated sessions** (old-protocol clients) come from the members' cached catalogs; once a running member instance reports `list_changed`, that member's list is taken live from the instance. Members that are not running are not started for a list. |
 | D59 | **No request-ID mapping on aggregated routes**: the proxy terminates JSON-RPC on both sides, and the SDK assigns IDs per connection. **Progress tokens of member-to-client requests are mapped** to session-unique tokens and back, since two members could choose the same token. |
 | D60 | **Aggregate `serverInfo`**: `name` = aggregate name, `version` = proxy version; `title` and `description` configurable per aggregate; default description = members with visible entries as `<namespace>: <name> <version>`. Old-only clients on an aggregate whose members all speak only 2026-07-28 cannot connect before M3 (insist detection). |
+| D61 | **Visibility via synthetic inspection** (D50): to know what a client can see before it has requested any list (`VisibleCatalog`, `filter_hidden_mentions`, aggregate member list), the proxy runs the cached lists through the inspector as **synthetic list responses** (`Message.Synthetic = true`), memoized per back end, catalog and token. Each member's instructions section on aggregated routes is likewise inspected as a synthetic `initialize` (old clients) or `server/discover` (new clients) result of that member. Verdicts apply as for real messages; a denied list counts as empty, a denied section is dropped. |
 
 Further terms (see also §0): *client* = the MCP client connecting to the proxy; *front session* =
 `*mcp.ServerSession` facing the client; *back session* = `*mcp.ClientSession` facing a back-end
@@ -959,6 +960,10 @@ type Message struct {
     // routes it is the member resolved by the proxy (D40). Payload and Request
     // always use the back end's original, unprefixed names and URIs.
     Backend   string
+    // Synthetic marks messages the proxy builds itself to have the inspector
+    // evaluate the lists visible to the client and aggregate instructions
+    // sections (D61); they never appear on the wire.
+    Synthetic bool
 }
 
 // SessionContext is the inspector's view of the session.

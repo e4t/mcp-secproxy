@@ -31,8 +31,11 @@ type peer struct {
 	// catalogFor returns the catalog of a back end of the route as used by
 	// this peer, or nil if the back end is not part of the route.
 	catalogFor func(backend string) *backend.Catalog
-	ins        inspect.Inspector
-	logger     *slog.Logger
+	// filterHidden reports whether filter_hidden_mentions is enabled for a
+	// back end (D50).
+	filterHidden func(backend string) bool
+	ins          inspect.Inspector
+	logger       *slog.Logger
 
 	client          atomic.Pointer[clientInfo]
 	protocolVersion string // toward the client (= toward the back end, D21)
@@ -41,6 +44,9 @@ type peer struct {
 
 	// terminate closes the session or binding.
 	terminate func(reason error)
+
+	visMu sync.Mutex
+	vis   map[string]*visibleEntry // by back end
 }
 
 var _ inspect.SessionContext = (*peer)(nil)
@@ -58,13 +64,20 @@ func (p *peer) ProtocolVersion() string { return p.protocolVersion }
 func (p *peer) Values() *sync.Map       { return &p.values }
 
 // VisibleCatalog returns the back end's catalog for the protocol version in
-// use. List filtering is done per response by the inspector, so this is the
-// unfiltered catalog (filtered: M2 WP5).
+// use after the inspector's list filtering for this client (D50).
 func (p *peer) VisibleCatalog(backendName string) *inspect.Catalog {
-	if c := p.catalogFor(backendName); c != nil {
+	if c := p.visibleCatalog(context.Background(), backendName); c != nil {
 		return c.Inspect(backendName)
 	}
 	return nil
+}
+
+// cacheFilterHidden returns a peer.filterHidden lookup in cache.
+func cacheFilterHidden(cache *backend.Cache) func(string) bool {
+	return func(be string) bool {
+		e := cache.Get(be)
+		return e != nil && e.Backend.Config().FilterHiddenMentions
+	}
 }
 
 // clientInfo is the name and version a client reports about itself.
