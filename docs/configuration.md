@@ -8,8 +8,8 @@ proxy. A complete example is in [`examples/`](../examples).
 Durations are written as Go durations (`500ms`, `30s`, `5m`, `1h`); sizes as a number of bytes
 or with a unit (`512KiB`, `4MiB`, `1GiB`, or decimal `KB`, `MB`, `GB`).
 
-`SIGHUP` re-reads all files: back ends are re-probed, added back ends get endpoints, removed
-ones are retired (running sessions continue). Listener, TLS and authorization settings take
+`SIGHUP` re-reads all files: back ends are re-probed, added back ends and aggregates get
+endpoints, removed or changed ones are retired (running sessions continue). Listener, TLS and authorization settings take
 effect after a restart.
 
 ## Main file
@@ -20,7 +20,7 @@ effect after a restart.
 |---|---|---|
 | `listen` | `:8443` | Listen address `host:port`. |
 | `backends_dir` | `backends.d` | Directory with the back-end files; relative to the main file. |
-| `aggregates` | — | Aggregated routes. **Not supported yet** (milestone M2); configuring any is an error. |
+| `aggregates` | `[]` | Aggregated endpoints, see [below](#aggregates). |
 
 ### `tls`
 
@@ -75,8 +75,55 @@ Keys of the cancel-and-replay feature (milestone M3); accepted and validated, no
 
 | Key | Default | Description |
 |---|---|---|
-| `type` | `passthrough` | Name of the compiled-in inspector. Milestone M1 ships `passthrough`. Changing it requires a restart. |
+| `type` | `passthrough` | Name of the compiled-in inspector; `passthrough` is the only one shipped so far. Changing it requires a restart. |
 | `settings` | `{}` | Passed to the inspector unchanged. |
+
+### `aggregates`
+
+An aggregated endpoint offers several back ends ("members") under one URL. Their tools and
+prompts are named `<namespace>.<name>` (e.g. `fs.read_file`); resource names get the same
+prefix, resource URIs stay unchanged. Each aggregate is its own OAuth protected resource.
+
+```yaml
+aggregates:
+  - name: all
+    path: /mcp/all
+    members: [fs, git]
+    title: All tools
+    auth:
+      resource: https://mcp.example.com/mcp/all
+      required_scopes: [mcp]
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `name` | — | Unique name; `A–Z a–z 0–9 _ -`. Reported as `serverInfo.name`. |
+| `path` | — | Absolute endpoint path, e.g. `/mcp/all`; must not collide with another aggregate or a back end's own endpoint. |
+| `members` | — | Back-end names. Their order decides which member serves a resource URI that several offer (the first; the others' entries are hidden and reported to the inspector). |
+| `title` | — | Reported as `serverInfo.title`. |
+| `description` | member list | Reported as `serverInfo.description`. By default `Members: <namespace>: <name> <version>, …`, listing only members with entries the client may see. |
+| `auth` | — | As for back ends, see [`auth` (per back end)](#auth-per-back-end). |
+
+How aggregates behave:
+
+- **Members** are started per client and only when a request is routed to them; lists come from
+  the catalog cache. Members that are not available are left out. `serverInfo.version` is the
+  proxy's version.
+- **Instructions** are combined into one section per member (`## <namespace> (<name>
+  <version>)`), each after the member's `instructions` mode and `filter_hidden_mentions`; tool
+  names in backquotes are prefixed.
+- **Protocol versions:** each member is spoken to in the client's version if it supports it,
+  otherwise in the other one. A 2025-11-25 client gets a session if at least one member speaks
+  2025-11-25; members that speak only 2026-07-28 then run inside the session without sampling,
+  elicitation and roots. 2026-07-28 is offered to clients if it is preferred or no member speaks
+  2025-11-25; otherwise such clients fall back to 2025-11-25. Old-only clients cannot use an
+  aggregate whose members all speak only 2026-07-28 yet.
+- **A member that ends** during a 2025-11-25 session drains the session: lists become empty,
+  new requests get error -31004, and the session closes when its pending requests have finished;
+  the client then starts a new session. For 2026-07-28 clients the member is restarted with the
+  next request.
+- `list_changed` from a running member makes the session take that member's lists from the
+  member itself from then on.
 
 ## Back-end files
 
@@ -87,12 +134,12 @@ backups are ignored).
 |---|---|---|
 | `name` | file name | Unique name; `A–Z a–z 0–9 _ -`. |
 | `namespace` | server name | Path segment of the endpoint `/mcp/<namespace>`; same character set (no `.`). By default the name the server reports when probed; if that is invalid or collides with another back end, the back end is not served until `namespace` is set. |
-| `expose.path` | `true` | Offer the back end on its own endpoint. Without aggregates (M2), `false` makes it unreachable (warning). |
+| `expose.path` | `true` | Offer the back end on its own endpoint. With `false` it is only reachable as a member of an aggregate (warning if it is none). |
 | `probe` | `eager` | Back ends are probed at start-up; `lazy` is not supported yet. |
 | `cache_ttl` | `0s` | Re-probe the catalog periodically (0: only on `list_changed`, an unexpected version, or `SIGHUP`). Set it for back ends whose tool lists can change without notifying. |
-| `instructions.mode` | `passthrough` | The server's instructions as reported to clients: `passthrough`, `replace` (with `text`), `append` (`text` after the server's), `drop`. |
+| `instructions.mode` | `passthrough` | The server's instructions as reported to clients: `passthrough`, `replace` (with `text`), `append` (`text` after the server's), `drop`. On aggregates this applies to the back end's section. |
 | `instructions.text` | — | Text for `replace` and `append`. |
-| `filter_hidden_mentions` | `false` | Milestone M2; ignored with a warning. |
+| `filter_hidden_mentions` | `false` | When the inspector hides tools or prompts from a client, remove the paragraphs and list items of the instructions, and the sentences and list items of tool and prompt descriptions, that name a hidden tool or prompt in backquotes (`` `delete_file` ``). Unquoted mentions are not detected; for texts that are hard to filter use `instructions.mode: replace`. |
 | `elicitation_replay` | disabled | Milestone M3; ignored with a warning. |
 
 ### `auth` (per back end)

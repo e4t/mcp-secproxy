@@ -31,6 +31,17 @@ http:
 
 backends_dir: backends.d              # relative to this file
 
+# Aggregated endpoints: several back ends under one URL, tools named <namespace>.<tool>.
+aggregates: []
+#  - name: all
+#    path: /mcp/all
+#    members: [fs, git]                # order decides duplicate resource URIs
+#    title: All tools                  # serverInfo.title
+#    description: ""                   # default: the members with visible entries
+#    auth:
+#      resource: https://mcp.example.com/mcp/all
+#      required_scopes: [mcp]
+
 inspector:
   type: passthrough
   settings: {}

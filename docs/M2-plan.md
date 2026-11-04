@@ -1,5 +1,21 @@
 # Milestone M2 — Implementation Plan
 
+**Status: completed (2026-11-04).** All work packages are implemented. Deviations and
+additions, reflected in `DESIGN.md` and the documentation:
+
+- Visibility for the D50 filters and `VisibleCatalog` is determined by synthetic list
+  inspection (`Message.Synthetic`, D61); aggregate instructions sections are inspected as
+  synthetic `initialize`/`server/discover` results of the member.
+- A member is spoken to in the client's version if it supports it, otherwise in the other one
+  (reading of §4.8.5: a mix only where a member insists).
+- A list request or response the inspector denies for one member leaves that member out of the
+  merged list; `initialize` and `logging/setLevel` on aggregates are inspected once, without a
+  member.
+- Old members serving 2026-07-28 clients do not get the client's per-request protocol fields in
+  `_meta` (SEP-2575).
+- Open: claim changes do not yet trigger `list_changed` (§5 point 6); the visible catalog is
+  recomputed on the next use.
+
 Scope (D55, `DESIGN.md` §9a): **aggregated routes** — several back ends ("members") behind one
 endpoint with namespaced tools, prompts and resources (D23), plus the D50 filters for
 instructions and descriptions on all routes.

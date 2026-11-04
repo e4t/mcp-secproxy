@@ -11,18 +11,21 @@ MCP client ──HTTPS + bearer token──▶ mcp-secproxy ──stdio──▶
                                     inspector
 ```
 
-- One endpoint per back end (`/mcp/<namespace>`), each its own OAuth protected resource.
-- Both MCP generations: **2025-11-25** (sessions) and **2026-07-28** (stateless). Client and
-  back end always use the same version; the proxy does not translate between versions.
+- One endpoint per back end (`/mcp/<namespace>`), and optional **aggregated endpoints** that
+  offer several back ends under one URL with namespaced tool names (`fs.read_file`); each
+  endpoint is its own OAuth protected resource.
+- Both MCP generations: **2025-11-25** (sessions) and **2026-07-28** (stateless). On a back
+  end's own endpoint, client and back end always use the same version; the proxy does not
+  translate messages between versions.
 - Back ends are never shared between clients: one process per session (2025-11-25) or per
   connection and client identity (2026-07-28).
 - Nothing is sent to a client after its token has expired.
 
-Status: **milestone M1**: single-back-end endpoints with the complete core and a pass-through
-inspector. Not yet included: aggregated endpoints (M2), elicitation for stateless clients and
-detection of clients that insist on a version (M3), a policy inspector based on the Open
-Policy Agent, a Unix-socket transport and back-end sandboxing (later). The design is described
-in [DESIGN.md](DESIGN.md).
+Status: **milestone M2**: single-back-end and aggregated endpoints with the complete core, the
+filters for instructions and descriptions, and a pass-through inspector. Not yet included:
+elicitation for stateless clients and detection of clients that insist on a version (M3), a
+policy inspector based on the Open Policy Agent, a Unix-socket transport and back-end
+sandboxing (later). The design is described in [DESIGN.md](DESIGN.md).
 
 ## Building
 
@@ -81,9 +84,21 @@ backend:
   args: [/srv/data]
 ```
 
-Clients then use `https://mcp.example.com/mcp/fs` as the MCP server URL. All settings are
-described in the [configuration reference](docs/configuration.md); a commented example is in
-[`examples/`](examples).
+Clients then use `https://mcp.example.com/mcp/fs` as the MCP server URL. To offer several back
+ends under one URL, add an aggregate to the main file:
+
+```yaml
+aggregates:
+  - name: all
+    path: /mcp/all
+    members: [fs, git]
+    auth:
+      resource: https://mcp.example.com/mcp/all
+      required_scopes: [mcp]
+```
+
+All settings are described in the [configuration reference](docs/configuration.md); a commented
+example is in [`examples/`](examples).
 
 ## How it works
 
@@ -97,10 +112,18 @@ described in the [configuration reference](docs/configuration.md); a commented e
 - **2026-07-28 clients** are served statelessly. Discovery and lists are answered from the
   cache; the first request that needs the back end starts a process for the client's connection
   and identity, which ends with the connection.
+- **Aggregated endpoints** route each request to the member it names (`fs.read_file` →
+  `read_file` on `fs`; resources by URI). A member's process is started for a client only when
+  a request needs it. Members may speak different protocol versions; the
+  [configuration reference](docs/configuration.md#aggregates) describes how versions, sessions
+  and a member that ends are handled.
 - **Inspector.** Every request, response, error and notification is shown to the inspector, in
-  both directions, before it is passed on. Denied messages get a JSON-RPC error; see
-  [Error codes](#error-codes). The inspector API is in package [`inspect`](inspect); M1
-  ships the `passthrough` inspector.
+  both directions, before it is passed on — on aggregated endpoints per member and with the
+  member's original names. Denied messages get a JSON-RPC error; see
+  [Error codes](#error-codes). To know which tools a client may see (for its instructions and
+  descriptions, and `SessionContext.VisibleCatalog`), the proxy also has the inspector evaluate
+  the cached lists itself (messages marked `Synthetic`). The inspector API is in package
+  [`inspect`](inspect); so far the `passthrough` inspector is shipped.
 
 ### Token lifetime
 
@@ -126,7 +149,7 @@ authorized.
 | -31001 | Denied by the inspector; the session continues. |
 | -31002 | Session terminated by the inspector. |
 | -31003 | Request cancelled because its authorization token expires. |
-| -31004 | Session closing (aggregated endpoints, M2). |
+| -31004 | Session closing: a member of an aggregated endpoint ended; finish pending work and start a new session. |
 
 HTTP status codes: 400 for requests without a session that are not `initialize`, 401 for
 missing or invalid tokens (with a `WWW-Authenticate` header pointing to the protected-resource
@@ -161,9 +184,11 @@ the back end is not available.
   one client only (e.g. tools added by a call) are not visible to stateless clients.
 - **Back ends.** Back ends are started with a plain exec, with exactly the configured
   environment. Run the proxy as an unprivileged user; sandboxing of back ends is planned.
-- **Protocol versions.** A client and a back end that have no protocol version in common
-  cannot talk; the client gets the SDK's standard rejection. Versions older than 2025-11-25 are
-  not supported.
+- **Protocol versions.** On a back end's own endpoint, a client and a back end that have no
+  protocol version in common cannot talk; the client gets the SDK's standard rejection. On
+  aggregated endpoints members that speak only 2026-07-28 do not get sampling, elicitation and
+  roots, nor do 2025-11-25-only members serving 2026-07-28 clients. Versions older than
+  2025-11-25 are not supported.
 
 ## License
 

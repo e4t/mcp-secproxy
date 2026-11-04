@@ -4,12 +4,13 @@
 name: fs                              # default: file name without extension
 namespace: fs                         # endpoint /mcp/fs; default: the server's name
 expose:
-  path: true
+  path: true                          # false: only reachable through an aggregate
 cache_ttl: 0s                         # 0: catalog re-probed only on list_changed / SIGHUP
 instructions:
   mode: passthrough                   # passthrough | replace | append | drop
   # text: |
   #   Curated instructions ...
+filter_hidden_mentions: false         # drop text naming tools the inspector hides
 
 auth:
   resource: https://mcp.example.com/mcp/fs   # canonical URI; required in the token's aud

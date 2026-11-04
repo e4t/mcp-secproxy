@@ -83,8 +83,9 @@ type envOptions struct {
 	settings    map[string]string // test back-end settings
 	preferred   string
 	closeMargin time.Duration
-	// aggregate adds a new-only back end "git" (no own endpoint) and an
-	// aggregate "all" of fs and git at /mcp/all.
+	// aggregate adds a new-only back end "git" and an old-only back end
+	// "old" (no own endpoints), and an aggregate "all" of fs (both
+	// versions), git and old at /mcp/all.
 	aggregate bool
 }
 
@@ -134,21 +135,23 @@ func newEnv(t *testing.T, o envOptions) *env {
 	os.Mkdir(filepath.Join(dir, "backends.d"), 0o755)
 	writeYAML(t, filepath.Join(dir, "backends.d", "fs.yaml"), backendCfg)
 	if o.aggregate {
-		writeYAML(t, filepath.Join(dir, "backends.d", "git.yaml"), map[string]any{
-			"name":      "git",
-			"namespace": "git",
-			"expose":    map[string]any{"path": false},
-			"backend": map[string]any{
-				"command":         os.Args[0],
-				"env":             testbackend.Env(map[string]string{testbackend.EnvVersions: v2026}),
-				"terminate_after": "2s",
-				"stderr":          "discard",
-			},
-		})
+		for name, version := range map[string]string{"git": v2026, "old": v2025} {
+			writeYAML(t, filepath.Join(dir, "backends.d", name+".yaml"), map[string]any{
+				"name":      name,
+				"namespace": name,
+				"expose":    map[string]any{"path": false},
+				"backend": map[string]any{
+					"command":         os.Args[0],
+					"env":             testbackend.Env(map[string]string{testbackend.EnvVersions: version}),
+					"terminate_after": "2s",
+					"stderr":          "discard",
+				},
+			})
+		}
 		mainCfg["aggregates"] = []any{map[string]any{
 			"name":    "all",
 			"path":    "/mcp/all",
-			"members": []string{"fs", "git"},
+			"members": []string{"fs", "git", "old"},
 			"auth":    map[string]any{"resource": aggResource, "required_scopes": []string{"mcp"}},
 		}}
 	}

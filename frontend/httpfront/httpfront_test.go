@@ -207,16 +207,6 @@ func TestAggregateEndToEnd(t *testing.T) {
 	if got := cs.InitializeResult().ServerInfo.Name; got != "all" {
 		t.Errorf("serverInfo.name = %q", got)
 	}
-	res, err := cs.ListTools(context.Background(), nil)
-	if err != nil || len(res.Tools) != 6 {
-		t.Fatalf("ListTools: %d tools, %v", len(res.Tools), err)
-	}
-	if got := callText(t, cs, "git.tool1"); got != "tool1 called" {
-		t.Errorf("git.tool1 = %q", got)
-	}
-	if got := callText(t, cs, "fs.tool0"); got != "tool0 called" {
-		t.Errorf("fs.tool0 = %q", got)
-	}
 
 	// The aggregate is its own protected resource (D20).
 	hc, _ := e.httpClient(e.token(nil)) // token for /mcp/fs
@@ -238,7 +228,7 @@ func TestAggregateEndToEnd(t *testing.T) {
 	if m["resource"] != aggResource {
 		t.Errorf("metadata %v", m)
 	}
-	// git has no endpoint of its own.
+	// Members without expose.path have no endpoint of their own.
 	resp, err = hc.Get(e.base + "/mcp/git")
 	if err != nil {
 		t.Fatal(err)
@@ -252,20 +242,39 @@ func TestAggregateEndToEnd(t *testing.T) {
 	waitFor(t, "session close after DELETE", func() bool { return e.rec.closeCount() == 1 })
 }
 
-func TestAggregateNewClientEndToEnd(t *testing.T) {
-	e := newEnv(t, envOptions{aggregate: true, preferred: v2026})
-	cs, _ := e.connectTo(e.base+"/mcp/all", e.tokenFor(aggResource, nil), v2026, nil)
-	if got := cs.InitializeResult().ProtocolVersion; got != v2026 {
-		t.Errorf("negotiated %q", got)
-	}
-	res, err := cs.ListTools(context.Background(), nil)
-	if err != nil || len(res.Tools) != 6 {
-		t.Fatalf("ListTools: %v", err)
-	}
-	if got := callText(t, cs, "git.tool0"); got != "tool0 called" {
-		t.Errorf("git.tool0 = %q", got)
-	}
-	if got := callText(t, cs, "fs.tool1"); got != "tool1 called" {
-		t.Errorf("fs.tool1 = %q", got)
+// TestAggregateMixedVersions runs both client generations against an
+// aggregate of a dual-version, a new-only and an old-only member, with
+// either version preferred (D42, D45).
+func TestAggregateMixedVersions(t *testing.T) {
+	for _, tc := range []struct {
+		preferred, client, negotiated string
+	}{
+		{v2025, v2025, v2025},
+		{v2025, v2026, v2025}, // steered to a session (D45)
+		{v2026, v2026, v2026}, // stateless; old member spoken to in 2025-11-25
+		{v2026, v2025, v2025}, // session; new member inside it
+	} {
+		t.Run("preferred "+tc.preferred+" client "+tc.client, func(t *testing.T) {
+			e := newEnv(t, envOptions{aggregate: true, preferred: tc.preferred})
+			cs, _ := e.connectTo(e.base+"/mcp/all", e.tokenFor(aggResource, nil), tc.client, nil)
+			if got := cs.InitializeResult().ProtocolVersion; got != tc.negotiated {
+				t.Errorf("negotiated %q, want %q", got, tc.negotiated)
+			}
+			if got := cs.InitializeResult().Instructions; !strings.Contains(got, "## git (testbackend 1.0.0)") {
+				t.Errorf("instructions = %q", got)
+			}
+			res, err := cs.ListTools(context.Background(), nil)
+			if err != nil || len(res.Tools) != 9 {
+				t.Fatalf("ListTools: %v", err)
+			}
+			for _, tool := range []string{"fs.tool0", "git.tool1", "old.tool0"} {
+				if got, want := callText(t, cs, tool), tool[strings.Index(tool, ".")+1:]+" called"; got != want {
+					t.Errorf("%s = %q", tool, got)
+				}
+			}
+			if _, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "file:///etc/test.conf"}); err != nil {
+				t.Errorf("resources/read: %v", err)
+			}
+		})
 	}
 }
