@@ -210,8 +210,8 @@ func TestAggregateVersions(t *testing.T) {
 	if _, err := a.NewSession(context.Background(), SessionParams{ID: "x", Initialize: initParams()}); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("no member available: err = %v, want ErrUnavailable", err)
 	}
-	if _, err := a.Stateless(context.Background(), RequestInfo{}); !errors.Is(err, ErrNoCommonVersion) {
-		t.Errorf("stateless: err = %v", err)
+	if _, err := a.Stateless(context.Background(), RequestInfo{}); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("stateless, no member available: err = %v, want ErrUnavailable", err)
 	}
 }
 

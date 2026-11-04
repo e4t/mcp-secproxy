@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -45,13 +46,19 @@ type AggregateOptions struct {
 // Aggregate is an aggregated route: several back ends ("members") behind one
 // endpoint with namespaced tools, prompts and resources (D23, §4.8.3). It
 // owns the sessions of old-protocol clients; each session has its own
-// member instances, started lazily (D42).
+// member instances, started lazily (D42). Stateless clients get member
+// instances per connection and client identity (aggBinding).
 type Aggregate struct {
 	opts AggregateOptions
 
 	mu       sync.Mutex
 	sessions map[string]*AggSession
-	events   map[string]bool // aggregation events already reported
+	bindings map[string]*aggBinding // stateless clients by connection + identity
+	events   map[string]bool        // aggregation events already reported
+
+	// statelessCat is the merged catalog as seen by stateless clients,
+	// rebuilt when a member's cache entry changes.
+	statelessCat atomic.Pointer[aggregateCatalog]
 
 	unsubscribe func()
 }
@@ -67,7 +74,8 @@ func NewAggregate(opts AggregateOptions) *Aggregate {
 		opts.Logger = slog.Default()
 	}
 	opts.Logger = opts.Logger.With("aggregate", opts.Name)
-	a := &Aggregate{opts: opts, sessions: map[string]*AggSession{}, events: map[string]bool{}}
+	a := &Aggregate{opts: opts, sessions: map[string]*AggSession{}, bindings: map[string]*aggBinding{}, events: map[string]bool{}}
+	a.refreshStateless()
 	a.reportEvents()
 	a.unsubscribe = opts.Cache.OnUpdate(func(e *backend.Entry) {
 		if slices.Contains(opts.Members, e.Backend.Name()) {
@@ -83,13 +91,27 @@ func (a *Aggregate) Name() string { return a.opts.Name }
 // Close detaches the aggregate from the cache. Sessions are not affected.
 func (a *Aggregate) Close() { a.unsubscribe() }
 
-// CloseAll closes all sessions of the aggregate (shutdown).
+// CloseAll closes all sessions and stateless bindings of the aggregate
+// (shutdown).
 func (a *Aggregate) CloseAll(reason error) {
 	var wg sync.WaitGroup
 	for _, s := range a.Sessions() {
 		wg.Go(func() { s.Close(reason) })
 	}
+	for _, b := range a.allBindings() {
+		wg.Go(func() { b.close(reason) })
+	}
 	wg.Wait()
+}
+
+func (a *Aggregate) allBindings() []*aggBinding {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]*aggBinding, 0, len(a.bindings))
+	for _, b := range a.bindings {
+		out = append(out, b)
+	}
+	return out
 }
 
 // Session returns the session with the given ID, or nil.
@@ -115,19 +137,6 @@ func (a *Aggregate) remove(id string) {
 	defer a.mu.Unlock()
 	delete(a.sessions, id)
 }
-
-// ErrStatelessAggregate is returned by Aggregate.Stateless until aggregated
-// routes serve 2026-07-28 clients (M2 WP4).
-var ErrStatelessAggregate = fmt.Errorf("%w: aggregated routes do not serve 2026-07-28 clients yet", ErrNoCommonVersion)
-
-// Stateless is not supported yet on aggregated routes (M2 WP4).
-func (a *Aggregate) Stateless(context.Context, RequestInfo) (*StatelessRequest, error) {
-	return nil, ErrStatelessAggregate
-}
-
-// ConnectionClosed is a no-op until aggregated routes serve stateless
-// clients (M2 WP4).
-func (a *Aggregate) ConnectionClosed(string) {}
 
 // identity returns the aggregate's serverInfo settings.
 func (a *Aggregate) identity() aggregateIdentity {
@@ -232,12 +241,25 @@ func eventKey(e memberEvent) string {
 	return b.String()
 }
 
+// refreshStateless rebuilds the merged catalog for stateless clients.
+func (a *Aggregate) refreshStateless() {
+	a.statelessCat.Store(buildAggregateCatalog(a.identity(), a.cachedMembers(config.ProtocolVersion20260728)))
+}
+
 // memberUpdated is called when a member's cache entry changes: findings are
-// reported, and every session re-merges its catalog (D58).
+// reported, every session re-merges its catalog (D58), and the listen
+// streams of stateless clients follow the new merged catalog (§4.7.2).
 func (a *Aggregate) memberUpdated(*backend.Entry) {
+	a.refreshStateless()
 	a.reportEvents()
 	for _, s := range a.Sessions() {
 		s.rebuild()
+	}
+	cat := mirrorCatalog(a.statelessCat.Load())
+	for _, b := range a.allBindings() {
+		for _, ls := range b.activeListens() {
+			ls.mirror.syncCatalog(cat)
+		}
 	}
 }
 

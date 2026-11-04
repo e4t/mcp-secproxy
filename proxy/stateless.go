@@ -52,8 +52,11 @@ type StatelessRequest struct {
 	// Server is the per-request front server.
 	Server *mcp.Server
 
-	b     *binding
-	entry *backend.Entry
+	host   listenHost
+	cancel func(id string) // cancels a forwarded call by client id
+
+	b     *binding       // single-back-end routes
+	entry *backend.Entry // single-back-end routes
 
 	mu      sync.Mutex
 	listens []context.CancelFunc
@@ -73,7 +76,35 @@ func (q *StatelessRequest) EndListen() {
 
 // CancelRequest cancels the request's forwarded call with the given client
 // JSON-RPC id (e.g. when its stream is cut at the token deadline, §6.1).
-func (q *StatelessRequest) CancelRequest(id string) { q.b.inflight.cancel(id) }
+func (q *StatelessRequest) CancelRequest(id string) { q.cancel(id) }
+
+// listenHost is the owner of a stateless request's listen streams: the
+// back-end binding of a single-back-end route or of an aggregated route.
+type listenHost interface {
+	listenPeer() *peer
+	// addListen registers an active listen stream; call the returned
+	// function when it ends.
+	addListen(ls *listenServer) (remove func())
+	// hostDone is closed when the binding closes; listen streams end then.
+	hostDone() <-chan struct{}
+	// listenCatalog is the catalog listen streams mirror (§4.7.2).
+	listenCatalog() *backend.Catalog
+}
+
+func (b *binding) listenPeer() *peer               { return &b.peer }
+func (b *binding) hostDone() <-chan struct{}       { return b.done }
+func (b *binding) listenCatalog() *backend.Catalog { return b.route.currentCatalog() }
+
+func (b *binding) addListen(ls *listenServer) func() {
+	b.mu.Lock()
+	b.listens[ls] = struct{}{}
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		delete(b.listens, ls)
+		b.mu.Unlock()
+	}
+}
 
 // binding is the back end of a stateless client on one connection with one
 // client identity (D12, D27). It is opened (OnSessionOpen) with the first
@@ -334,7 +365,7 @@ func (r *Route) newStatelessRequest(e *backend.Entry, b *binding, method string)
 		SupportedProtocolVersions: r.statelessVersions(e),
 		Logger:                    b.logger,
 	}
-	q := &StatelessRequest{b: b, entry: e}
+	q := &StatelessRequest{b: b, entry: e, host: b, cancel: b.inflight.cancel}
 	if cat.Capabilities != nil && cat.Capabilities.Resources != nil && cat.Capabilities.Resources.Subscribe {
 		opts.SubscribeHandler = q.subscribe
 		opts.UnsubscribeHandler = q.unsubscribe
@@ -346,15 +377,20 @@ func (r *Route) newStatelessRequest(e *backend.Entry, b *binding, method string)
 	q.Server = mcp.NewServer(info, opts)
 	q.Server.AddReceivingMiddleware(q.middleware)
 	q.Server.AddSendingMiddleware(q.sendingMiddleware)
+	q.prepareListen(method)
+	return q
+}
+
+// prepareListen fills the listen mirror while the server has no session yet
+// if the request may be subscriptions/listen: the SDK then schedules no
+// (spurious) list_changed for the initial entries.
+func (q *StatelessRequest) prepareListen(method string) {
 	if method == "" || method == "subscriptions/listen" {
-		// Fill the listen mirror while the server has no session yet: the SDK
-		// then schedules no (spurious) list_changed for the initial entries.
 		ls := &listenServer{srv: q.Server}
-		ls.mirror.init(q.Server, nil, b.logger)
-		ls.mirror.syncCatalog(r.currentCatalog())
+		ls.mirror.init(q.Server, nil, q.host.listenPeer().logger)
+		ls.mirror.syncCatalog(q.host.listenCatalog())
 		q.ls = ls
 	}
-	return q
 }
 
 // ssKey is the context key of the per-request server session, so that
@@ -467,7 +503,8 @@ func (q *StatelessRequest) forwardCall(ctx context.Context, method string, req m
 // and keeps the stream open; the back end's changes reach it through the
 // listen server's mirror and Server.ResourceUpdated (§4.7.2).
 func (q *StatelessRequest) listen(ctx context.Context, method string, req mcp.Request, next mcp.MethodHandler) (mcp.Result, error) {
-	b := q.b
+	h := q.host
+	b := h.listenPeer()
 	p, err := b.inspectParams(ctx, method, req)
 	if err != nil {
 		return nil, err
@@ -483,21 +520,14 @@ func (q *StatelessRequest) listen(ctx context.Context, method string, req mcp.Re
 		// the mirror now may cause one spurious list_changed.
 		ls = &listenServer{srv: q.Server}
 		ls.mirror.init(q.Server, nil, b.logger)
-		ls.mirror.syncCatalog(b.route.currentCatalog())
+		ls.mirror.syncCatalog(h.listenCatalog())
 		q.ls = ls
 	}
 	q.mu.Unlock()
 	// Register, then sync once more: a catalog change since the mirror was
 	// prepared is not lost (a real change, so notifying it is correct).
-	b.mu.Lock()
-	b.listens[ls] = struct{}{}
-	b.mu.Unlock()
-	defer func() {
-		b.mu.Lock()
-		delete(b.listens, ls)
-		b.mu.Unlock()
-	}()
-	ls.mirror.syncCatalog(q.b.route.currentCatalog())
+	defer h.addListen(ls)()
+	ls.mirror.syncCatalog(h.listenCatalog())
 
 	lctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -507,7 +537,7 @@ func (q *StatelessRequest) listen(ctx context.Context, method string, req mcp.Re
 	go func() {
 		// The listen also ends when the binding closes.
 		select {
-		case <-b.done:
+		case <-h.hostDone():
 			cancel()
 		case <-lctx.Done():
 		}
@@ -534,7 +564,7 @@ func (q *StatelessRequest) sendingMiddleware(next mcp.MethodHandler) mcp.MethodH
 			q.mu.Unlock()
 			if ls != nil {
 				ls.acked.Store(true)
-				go ls.mirror.syncCatalog(q.b.route.currentCatalog())
+				go ls.mirror.syncCatalog(q.host.listenCatalog())
 			}
 		}
 		return res, err

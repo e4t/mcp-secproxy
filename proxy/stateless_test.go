@@ -27,9 +27,15 @@ const v2026 = config.ProtocolVersion20260728
 
 type connKey struct{}
 
+// statelessEndpoint is a Route or an Aggregate.
+type statelessEndpoint interface {
+	Stateless(context.Context, RequestInfo) (*StatelessRequest, error)
+	ConnectionClosed(string)
+}
+
 // statelessServer serves route with the SDK's stateless HTTP handler, with
 // connection IDs and connection-close notifications like the front end.
-func statelessServer(t *testing.T, route *Route) *httptest.Server {
+func statelessServer(t *testing.T, route statelessEndpoint) *httptest.Server {
 	t.Helper()
 	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		q, err := route.Stateless(r.Context(), RequestInfo{ConnID: r.Context().Value(connKey{}).(string)})

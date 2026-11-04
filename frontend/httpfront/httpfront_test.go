@@ -251,3 +251,21 @@ func TestAggregateEndToEnd(t *testing.T) {
 	cs.Close()
 	waitFor(t, "session close after DELETE", func() bool { return e.rec.closeCount() == 1 })
 }
+
+func TestAggregateNewClientEndToEnd(t *testing.T) {
+	e := newEnv(t, envOptions{aggregate: true, preferred: v2026})
+	cs, _ := e.connectTo(e.base+"/mcp/all", e.tokenFor(aggResource, nil), v2026, nil)
+	if got := cs.InitializeResult().ProtocolVersion; got != v2026 {
+		t.Errorf("negotiated %q", got)
+	}
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil || len(res.Tools) != 6 {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if got := callText(t, cs, "git.tool0"); got != "tool0 called" {
+		t.Errorf("git.tool0 = %q", got)
+	}
+	if got := callText(t, cs, "fs.tool1"); got != "tool1 called" {
+		t.Errorf("fs.tool1 = %q", got)
+	}
+}

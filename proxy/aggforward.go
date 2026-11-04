@@ -76,10 +76,24 @@ func subscriptionURI(p mcp.Params) string {
 	return ""
 }
 
-// resolve finds the member a request belongs to and returns its params with
-// the member's original names (D37, D39). URIs are not prefixed.
+// resolve finds the session member a request belongs to and returns its
+// params with the member's original names.
 func (s *AggSession) resolve(method string, p mcp.Params) (*member, mcp.Params, error) {
-	cat := s.cat.Load()
+	mc, p, err := resolveRequest(s.cat.Load(), method, p)
+	if err != nil {
+		return nil, nil, err
+	}
+	m := s.byName[mc.Name]
+	if m == nil {
+		return nil, nil, internalError("member %s not in session", mc.Name)
+	}
+	return m, p, nil
+}
+
+// resolveRequest finds the member a request belongs to and returns its
+// params with the member's original names (D37, D39). URIs are not
+// prefixed.
+func resolveRequest(cat *aggregateCatalog, method string, p mcp.Params) (*memberCatalog, mcp.Params, error) {
 	var mc *memberCatalog
 	var ok bool
 	switch method {
@@ -142,12 +156,10 @@ func (s *AggSession) resolve(method string, p mcp.Params) (*member, mcp.Params, 
 		out := cloneParams(cp)
 		out.Ref = &ref
 		p = out
+	default:
+		return nil, nil, internalError("cannot resolve %s", method)
 	}
-	m := s.byName[mc.Name]
-	if m == nil {
-		return nil, nil, internalError("member %s not in session", mc.Name)
-	}
-	return m, p, nil
+	return mc, p, nil
 }
 
 // forwardCall forwards a request to the member it belongs to.
@@ -187,15 +199,20 @@ func (s *AggSession) forwardCall(ctx context.Context, method string, req mcp.Req
 }
 
 // forwardList answers a list request from the members' current catalogs
-// (cached, or live after a member's list_changed, D58): request and result
-// are inspected per member with original names, then prefixed and merged
-// (D40). A member whose part the inspector denies is left out. Lists are
-// complete, without pagination; a draining session has empty lists (D43).
+// (cached, or live after a member's list_changed, D58); a draining session
+// has empty lists (D43).
 func (s *AggSession) forwardList(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+	return s.listMerged(ctx, s.agg.identity(), s.cat.Load(), method, req)
+}
+
+// listMerged answers a list request from the member catalogs of cat:
+// request and result are inspected per member with original names, then
+// prefixed and merged (D40). A member whose part the inspector denies is
+// left out. Lists are complete, without pagination.
+func (s *peer) listMerged(ctx context.Context, ident aggregateIdentity, cat *aggregateCatalog, method string, req mcp.Request) (mcp.Result, error) {
 	if cursor(req.GetParams()) != "" {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid cursor"}
 	}
-	cat := s.cat.Load()
 	id := requestID(req)
 	var parts []memberCatalog
 	for _, mc := range cat.members {
@@ -219,7 +236,7 @@ func (s *AggSession) forwardList(ctx context.Context, method string, req mcp.Req
 		}
 		s.logger.Debug("member left out of a list", "member", mc.Name, "method", method, "error", err)
 	}
-	merged := buildAggregateCatalog(s.agg.identity(), parts)
+	merged := buildAggregateCatalog(ident, parts)
 	switch method {
 	case "tools/list":
 		return &mcp.ListToolsResult{Tools: append([]*mcp.Tool{}, merged.Tools...)}, nil
