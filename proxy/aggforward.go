@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -195,7 +196,47 @@ func (s *AggSession) forwardCall(ctx context.Context, method string, req mcp.Req
 		}
 		return nil, s.inspectErrorResponse(ctx, m.name, method, id, p, err)
 	}
-	return s.inspectResponse(ctx, m.name, method, id, p, res)
+	return s.inspectResponse(ctx, m.name, method, id, p, memberResult(res))
+}
+
+// memberResult removes the per-result protocol fields of 2026-07-28
+// (SEP-2575) from a member's result: resultType, and the member's own
+// serverInfo in _meta, which would reveal it behind the aggregate. Toward
+// 2026-07-28 clients the front server sets both again, with the aggregate's
+// identity; 2025-11-25 clients get neither.
+func memberResult(res mcp.Result) mcp.Result {
+	data, err := marshalValue(res)
+	if err != nil || data == nil {
+		return res
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return res
+	}
+	var meta map[string]json.RawMessage
+	json.Unmarshal(fields["_meta"], &meta)
+	_, hasType := fields["resultType"]
+	_, hasInfo := meta[mcp.MetaKeyServerInfo]
+	if !hasType && !hasInfo {
+		return res
+	}
+	// ResultType cannot be cleared directly (it is promoted from an
+	// unexported embedded struct), so the result is rebuilt without both.
+	delete(fields, "resultType")
+	if hasInfo {
+		delete(meta, mcp.MetaKeyServerInfo)
+		if len(meta) == 0 {
+			delete(fields, "_meta")
+		} else {
+			fields["_meta"], _ = json.Marshal(meta)
+		}
+	}
+	data, _ = json.Marshal(fields)
+	out, err := unmarshalLike(res, data)
+	if err != nil {
+		return res
+	}
+	return out.(mcp.Result)
 }
 
 // forwardList answers a list request from the members' current catalogs

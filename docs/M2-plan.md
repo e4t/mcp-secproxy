@@ -12,9 +12,10 @@ additions, reflected in `DESIGN.md` and the documentation:
   merged list; `initialize` and `logging/setLevel` on aggregates are inspected once, without a
   member.
 - Old members serving 2026-07-28 clients do not get the client's per-request protocol fields in
-  `_meta` (SEP-2575).
-- Open: claim changes do not yet trigger `list_changed` (§5 point 6); the visible catalog is
-  recomputed on the next use.
+  `_meta` (SEP-2575); member results lose `resultType` and the member's `serverInfo` in `_meta`
+  (added after WP6, §4.8.4).
+- Moved to M3: claim changes do not yet trigger `list_changed` (§5 point 6); the visible catalog
+  is recomputed on the next use.
 
 Scope (D55, `DESIGN.md` §9a): **aggregated routes** — several back ends ("members") behind one
 endpoint with namespaced tools, prompts and resources (D23), plus the D50 filters for

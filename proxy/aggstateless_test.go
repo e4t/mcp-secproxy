@@ -60,6 +60,13 @@ func TestAggregateStateless(t *testing.T) {
 	if rec.startCount() != starts {
 		t.Fatal("discover and lists started a member")
 	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "fs.tool0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if si, _ := res.Meta[mcp.MetaKeyServerInfo].(map[string]any); si["name"] != "all" {
+		t.Errorf("serverInfo in a member's result = %v, want the aggregate's", res.Meta[mcp.MetaKeyServerInfo])
+	}
 	for range 2 {
 		if got := call(t, cs, "git.tool0"); got != "tool0 called" {
 			t.Errorf("git.tool0 = %q", got)

@@ -779,6 +779,11 @@ Further rules for these combinations:
   stream, `list_changed` and `resources/updated` cannot reach an old client, so the front end does
   not announce `listChanged` or `subscribe` to them; they re-read lists, which come from the cache
   (D26). Request-related notifications (progress, logging) go on the request's SSE stream.
+- **Per-request and per-result protocol fields** (2026-07-28, SEP-2575) belong to the hop they
+  travel on. Old members never get the client's protocol fields in request `_meta`; member
+  results lose `resultType` and the member's own `serverInfo` in `_meta`, which would reveal the
+  member behind the aggregate. Toward 2026-07-28 clients the front server adds both again with
+  the aggregate's identity.
 - **new → old notifications and subscriptions:** the old member instance's `list_changed` and
   `resources/updated` are delivered into that client's open listen streams on the connection
   (if the filter matches; subscription ID in `_meta`) and invalidate the catalog cache (D26). A
@@ -1528,7 +1533,7 @@ resource (D20), `exp`/`nbf`/`iat` with `ClockSkew`, expired tokens rejected befo
 |---|---|
 | **M1** | Single-back-end routes only: HTTP front end with TLS and auth (D53 verifier), dispatcher old/new (D19, D42 single-route cases), back-end lifecycle (session for old clients, connection + client identity for new clients; grace period, D27/D43 single-route rules, D44), probing and catalog cache (D26), end-to-end versions with preference (D21, D45 without insist detection), token deadlines (§6.1, D32), pass-through inspector with the full `inspect` API, configuration (D24, YAML), timeouts (D33), start-up safety net (D48). |
 | **M2** | Aggregated routes: namespacing (D37), merged lists and per-member inspection (D40), duplicate URIs (D39), aggregated `serverInfo`/`instructions` (D28), drain on member death (D43), D50 filters, per-member sessions/instances (D42). |
-| **M3** | Cancel and replay (D47/D49), insist detection (D45), metrics endpoint. |
+| **M3** | Cancel and replay (D47/D49), insist detection (D45), metrics endpoint, `list_changed` after accepted claim changes (§5 point 6). |
 
 ---
 

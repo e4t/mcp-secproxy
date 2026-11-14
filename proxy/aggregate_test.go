@@ -140,8 +140,12 @@ func TestAggregateSession(t *testing.T) {
 		t.Error("a list started a member instance")
 	}
 
-	if got := call(t, cs, "git.tool1"); got != "tool1 called" {
-		t.Errorf("git.tool1 = %q", got)
+	cr, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "git.tool1"})
+	if err != nil || text(t, cr) != "tool1 called" {
+		t.Fatalf("git.tool1 = %v, %v", cr, err)
+	}
+	if _, ok := cr.Meta[mcp.MetaKeyServerInfo]; ok {
+		t.Error("new member's serverInfo reached the 2025-11-25 client")
 	}
 	if !rec.seenRouted("client-to-server request tools/call@git") {
 		t.Error("call not inspected with its member")
@@ -356,5 +360,14 @@ func TestProgressMap(t *testing.T) {
 	}
 	if _, ok := p.lookup(42); ok {
 		t.Error("non-string token mapped")
+	}
+}
+
+func TestMemberResult(t *testing.T) {
+	var res mcp.CallToolResult
+	json.Unmarshal([]byte(`{"content":[],"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"member"},"keep":1}}`), &res)
+	data, _ := json.Marshal(memberResult(&res))
+	if got := string(data); strings.Contains(got, "resultType") || strings.Contains(got, "serverInfo") || !strings.Contains(got, `"keep":1`) {
+		t.Errorf("member result = %s", got)
 	}
 }

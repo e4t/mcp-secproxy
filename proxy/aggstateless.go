@@ -386,7 +386,7 @@ func (b *aggBinding) forwardCall(ctx context.Context, method string, req mcp.Req
 	if err != nil {
 		return nil, b.inspectErrorResponse(ctx, mc.Name, method, id, p, err)
 	}
-	return b.inspectResponse(ctx, mc.Name, method, id, p, res)
+	return b.inspectResponse(ctx, mc.Name, method, id, p, memberResult(res))
 }
 
 // protocolMetaKeys are the per-request protocol fields of 2026-07-28
