@@ -21,11 +21,12 @@ MCP client ──HTTPS + bearer token──▶ mcp-secproxy ──stdio──▶
   connection and client identity (2026-07-28).
 - Nothing is sent to a client after its token has expired.
 
-Status: **milestone M2**: single-back-end and aggregated endpoints with the complete core, the
-filters for instructions and descriptions, and a pass-through inspector. Not yet included:
-elicitation for stateless clients and detection of clients that insist on a version (M3), a
-policy inspector based on the Open Policy Agent, a Unix-socket transport and back-end
-sandboxing (later). The design is described in [DESIGN.md](DESIGN.md).
+Status: **milestone M3**: single-back-end and aggregated endpoints with the complete core, the
+filters for instructions and descriptions, version steering with insist detection, change
+notifications when a client's permissions change, elicitation for 2026-07-28 clients of
+2025-11-25 back ends (cancel and replay), a metrics endpoint, and a pass-through inspector. Not
+yet included: a policy inspector based on the Open Policy Agent, a Unix-socket transport and
+back-end sandboxing (later). The design is described in [DESIGN.md](DESIGN.md).
 
 ## Building
 
@@ -115,6 +116,17 @@ example is in [`examples/`](examples).
 - **2026-07-28 clients** are served statelessly. Discovery and lists are answered from the
   cache; the first request that needs the back end starts a process for the client's connection
   and identity, which ends with the connection.
+- **Protocol versions.** Where a back end speaks both versions, 2026-07-28 clients are steered
+  to the preferred version (default 2025-11-25); a client that insists — it comes back with
+  2026-07-28 instead of falling back — is then served with it (`insist_detection`). 2025-11-25
+  clients are always accepted.
+- **Changing permissions.** When a refreshed token changes what the inspector lets a client see,
+  the client gets `list_changed` (in its session, or on its `subscriptions/listen` streams).
+- **Elicitation for 2026-07-28 clients of 2025-11-25 back ends** (aggregated endpoints, opt-in
+  per back end with `elicitation_replay`): the back end's call is cancelled, the client gets the
+  question as an input request, and when it repeats the call with the answer, the call is
+  replayed and the question answered from the stored answers. Only for tools that are safe to
+  repeat. The answers travel in an encrypted, authenticated `requestState`.
 - **Aggregated endpoints** route each request to the member it names (`fs.read_file` →
   `read_file` on `fs`; resources by URI). A member's process is started for a client only when
   a request needs it. Members may speak different protocol versions; the
@@ -127,6 +139,9 @@ example is in [`examples/`](examples).
   descriptions, and `SessionContext.VisibleCatalog`), the proxy also has the inspector evaluate
   the cached lists itself (messages marked `Synthetic`). The inspector API is in package
   [`inspect`](inspect); so far the `passthrough` inspector is shipped.
+- **Metrics** in the Prometheus text format, on a separate optional listener with optional TLS
+  and client-certificate or bearer-token authorization (see the
+  [configuration reference](docs/configuration.md#metrics)).
 
 ### Token lifetime
 
@@ -190,8 +205,12 @@ the back end is not available.
 - **Protocol versions.** On a back end's own endpoint, a client and a back end that have no
   protocol version in common cannot talk; the client gets the SDK's standard rejection. On
   aggregated endpoints members that speak only 2026-07-28 do not get sampling, elicitation and
-  roots, nor do 2025-11-25-only members serving 2026-07-28 clients. Versions older than
-  2025-11-25 are not supported.
+  roots, nor do 2025-11-25-only members serving 2026-07-28 clients — except elicitation through
+  cancel and replay where enabled. Versions older than 2025-11-25 are not supported.
+- **Cancel and replay** repeats the work a tool did before its question; it is therefore limited
+  to tools annotated `readOnlyHint`/`idempotentHint` (hints set by the back end) or explicitly
+  listed. A replay may run on a back-end process with different state and need not ask the same
+  question again. After a proxy restart, pending questions are simply asked again.
 
 ## License
 

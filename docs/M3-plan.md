@@ -1,5 +1,20 @@
 # Milestone M3 — Implementation Plan
 
+**Status: completed (2026-11-16).** All work packages are implemented. Deviations and details,
+recorded in `DESIGN.md` (D65, D66):
+
+- Claim changes reach listen streams on other connections: a newer token accepted on one binding
+  is offered to the other bindings of the same identity (D65).
+- Concurrent computations of the visible catalog wait for each other; only the inspector-facing
+  `VisibleCatalog` never waits (it may be called from within the computation).
+- Insist detection: the remember period is extended by every request of an insisting client.
+- Cancel and replay: elicitations are rejected while several calls are in flight on the member
+  instance; replay requires the client to announce elicitation; elicitations are matched on the
+  member's original parameters without the URL-mode elicitation ID; stored answers are shown to
+  the inspector at every use; a member's instances announce elicitation only if one of its tools
+  is eligible (D66).
+- Close reasons became classifiable sentinel errors (`proxy.CloseReason`) for the metrics.
+
 Scope (D55, `DESIGN.md` §9a): **insist detection** (D45), **`list_changed` after accepted claim
 changes** (§5 point 6), a **metrics endpoint**, and **cancel and replay** of elicitations from
 old members to stateless clients (D47, D49).

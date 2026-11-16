@@ -58,6 +58,14 @@ type recorder struct {
 	mu     sync.Mutex
 	closes int
 	cred   func(inspect.CredentialUpdate) (inspect.Verdict, error)
+	policy func(inspect.SessionContext, *inspect.Message) (inspect.Verdict, error)
+}
+
+func (r *recorder) Inspect(_ context.Context, s inspect.SessionContext, m *inspect.Message) (inspect.Verdict, error) {
+	if r.policy != nil {
+		return r.policy(s, m)
+	}
+	return inspect.Allowed, nil
 }
 
 func (r *recorder) OnCredentialUpdate(_ context.Context, _ inspect.SessionContext, u inspect.CredentialUpdate) (inspect.Verdict, error) {
@@ -92,6 +100,11 @@ type envOptions struct {
 	// metrics, if set, returns the metrics section; dir is the
 	// configuration directory, e.g. for a client CA file.
 	metrics func(dir string) map[string]any
+	// replay makes the aggregate's old member interactive, with cancel
+	// and replay enabled for its tool "ask".
+	replay bool
+	// policy is the inspector's message policy.
+	policy func(inspect.SessionContext, *inspect.Message) (inspect.Verdict, error)
 }
 
 // env is a running proxy with a test authorization server and back end.
@@ -144,17 +157,23 @@ func newEnv(t *testing.T, o envOptions) *env {
 	writeYAML(t, filepath.Join(dir, "backends.d", "fs.yaml"), backendCfg)
 	if o.aggregate {
 		for name, version := range map[string]string{"git": v2026, "old": v2025} {
-			writeYAML(t, filepath.Join(dir, "backends.d", name+".yaml"), map[string]any{
+			settings := map[string]string{testbackend.EnvVersions: version}
+			member := map[string]any{
 				"name":      name,
 				"namespace": name,
 				"expose":    map[string]any{"path": false},
-				"backend": map[string]any{
-					"command":         os.Args[0],
-					"env":             testbackend.Env(map[string]string{testbackend.EnvVersions: version}),
-					"terminate_after": "2s",
-					"stderr":          "discard",
-				},
-			})
+			}
+			if name == "old" && o.replay {
+				settings[testbackend.EnvInteractive] = "1"
+				member["elicitation_replay"] = map[string]any{"enabled": true, "tools": []string{"ask"}}
+			}
+			member["backend"] = map[string]any{
+				"command":         os.Args[0],
+				"env":             testbackend.Env(settings),
+				"terminate_after": "2s",
+				"stderr":          "discard",
+			}
+			writeYAML(t, filepath.Join(dir, "backends.d", name+".yaml"), member)
 		}
 		members := o.aggMembers
 		if members == nil {
@@ -173,7 +192,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	rec := &recorder{}
+	rec := &recorder{policy: o.policy}
 	srv, err := New(cfg, rec, testLogger(), WithJWKSClient(ti.Client()))
 	if err != nil {
 		t.Fatal(err)

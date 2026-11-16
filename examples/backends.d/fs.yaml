@@ -11,6 +11,10 @@ instructions:
   # text: |
   #   Curated instructions ...
 filter_hidden_mentions: false         # drop text naming tools the inspector hides
+elicitation_replay:                   # aggregates: elicitations for 2026-07-28 clients
+  enabled: false
+  tools: []                           # besides readOnlyHint/idempotentHint tools
+  url_mode: false
 
 auth:
   resource: https://mcp.example.com/mcp/fs   # canonical URI; required in the token's aud

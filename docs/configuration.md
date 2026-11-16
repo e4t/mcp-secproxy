@@ -65,12 +65,14 @@ address (`127.0.0.1`, `::1`, `localhost`); otherwise the proxy refuses to start.
 
 ### `request_state`
 
-Keys of the cancel-and-replay feature (milestone M3); accepted and validated, not used yet.
+Keys for the `requestState` tokens of cancel and replay (`elicitation_replay`). The keys are
+random and held only in memory; after a restart, outstanding tokens no longer verify and the
+client is simply asked again.
 
 | Key | Default | Description |
 |---|---|---|
-| `max_age` | `15m` | Validity of a `requestState` token. |
-| `key_lifetime` | `1h` | Signing-key lifetime; must be at least twice `max_age`. |
+| `max_age` | `15m` | Validity of a `requestState` token: how long a client may take to answer. |
+| `key_lifetime` | `1h` | Key lifetime: a key signs for `key_lifetime − max_age`, then a new one is made; it verifies until it is `key_lifetime` old. Must be at least twice `max_age`. |
 
 ### `inspector`
 
@@ -181,7 +183,9 @@ backups are ignored).
 | `instructions.mode` | `passthrough` | The server's instructions as reported to clients: `passthrough`, `replace` (with `text`), `append` (`text` after the server's), `drop`. On aggregates this applies to the back end's section. |
 | `instructions.text` | — | Text for `replace` and `append`. |
 | `filter_hidden_mentions` | `false` | When the inspector hides tools or prompts from a client, remove the paragraphs and list items of the instructions, and the sentences and list items of tool and prompt descriptions, that name a hidden tool or prompt in backquotes (`` `delete_file` ``). Unquoted mentions are not detected; for texts that are hard to filter use `instructions.mode: replace`. |
-| `elicitation_replay` | disabled | Milestone M3; ignored with a warning. |
+| `elicitation_replay.enabled` | `false` | Cancel and replay: as a member of an aggregate, the back end's elicitations reach 2026-07-28 clients (see the README). Requires the back end to be spoken to in 2025-11-25. |
+| `elicitation_replay.tools` | `[]` | Tools replayed in addition to those annotated `readOnlyHint` or `idempotentHint`. Only list tools that are safe to repeat: work done before the question is done again. |
+| `elicitation_replay.url_mode` | `false` | Also replay URL-mode elicitations (form mode is always replayed); the client's repeat counts as completion. |
 
 ### `auth` (per back end)
 
