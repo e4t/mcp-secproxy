@@ -20,10 +20,20 @@ import (
 // mirror determines the capabilities the SDK announces and lets the SDK emit
 // */list_changed to exactly this session when it changes. Requests are
 // answered by the forwarding middleware, never by the mirror's handlers.
+//
+// The mirror holds what the client may see (§5 point 6): either it is given
+// visible catalogs, or its filter turns the catalog into the visible one.
+// Re-syncing after a claim change thus makes the SDK announce exactly the
+// changes in visibility.
 type mirror struct {
 	srv    *mcp.Server
 	cs     *mcp.ClientSession
 	logger *slog.Logger
+	// filter, if set, returns the part of a catalog visible to the client.
+	filter func(context.Context, *backend.Catalog) *backend.Catalog
+
+	syncMu sync.Mutex       // serializes updates
+	source *backend.Catalog // the catalog last applied, before filtering
 
 	mu        sync.Mutex
 	tools     map[string]string // name → JSON definition
@@ -45,8 +55,31 @@ func (m *mirror) sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m.syncCatalog(cat)
+	m.update(ctx, cat)
 	return nil
+}
+
+// update applies cat, through the filter if one is set.
+func (m *mirror) update(ctx context.Context, cat *backend.Catalog) {
+	if cat == nil {
+		return
+	}
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	m.source = cat
+	if m.filter != nil {
+		cat = m.filter(ctx, cat)
+	}
+	m.apply(cat)
+}
+
+// refilter applies the last catalog again, e.g. after the client's claims
+// changed (§5 point 6).
+func (m *mirror) refilter(ctx context.Context) {
+	m.syncMu.Lock()
+	src := m.source
+	m.syncMu.Unlock()
+	m.update(ctx, src)
 }
 
 // liveCatalog lists the catalog of a back-end instance.
@@ -91,10 +124,13 @@ func liveCatalog(ctx context.Context, cs *mcp.ClientSession) (*backend.Catalog, 
 	return cat, nil
 }
 
-// syncCatalog applies the differences between the mirror and cat to the
-// front server. Stateless listen streams are synced from the catalog cache
-// (§4.7.2): their lists do not depend on any back-end instance.
-func (m *mirror) syncCatalog(cat *backend.Catalog) {
+// syncCatalog applies cat to the front server. Stateless listen streams and
+// aggregated sessions are synced from the catalog cache (§4.7.2, D58).
+func (m *mirror) syncCatalog(cat *backend.Catalog) { m.update(context.Background(), cat) }
+
+// apply applies the differences between the mirror and cat to the front
+// server.
+func (m *mirror) apply(cat *backend.Catalog) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cat == nil {

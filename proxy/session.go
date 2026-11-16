@@ -113,6 +113,9 @@ func (s *Session) start(ctx context.Context, init *mcp.InitializeParams, version
 	s.srv = mcp.NewServer(info, opts)
 	s.srv.AddReceivingMiddleware(s.frontMiddleware)
 	s.mirror.init(s.srv, inst.Session(), s.logger)
+	s.mirror.filter = func(ctx context.Context, c *backend.Catalog) *backend.Catalog {
+		return s.computeVisible(ctx, s.backend, c)
+	}
 	if err := s.mirror.sync(ctx); err != nil {
 		inst.Close()
 		return err

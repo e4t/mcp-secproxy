@@ -132,5 +132,9 @@ func (s *Session) Begin() (end func()) { return s.life.begin() }
 // A token of a different client identity is always denied; the SDK's
 // session binding rejects it before, so this is a safeguard.
 func (s *Session) UpdateCredential(ctx context.Context, info *authz.Info) inspect.Verdict {
-	return s.checkCredential(ctx, info, s.life.armDeadline)
+	return s.checkCredential(ctx, info, func(info *authz.Info) {
+		s.life.armDeadline(info)
+		// What the client may see can change with its claims (§5 point 6).
+		go s.mirror.refilter(context.WithoutCancel(ctx))
+	})
 }

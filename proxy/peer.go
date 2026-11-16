@@ -45,8 +45,9 @@ type peer struct {
 	// terminate closes the session or binding.
 	terminate func(reason error)
 
-	visMu sync.Mutex
-	vis   map[string]*visibleEntry // by back end
+	visMu   sync.Mutex
+	vis     map[string]*visibleEntry // by back end
+	visLast map[string]*backend.Catalog
 }
 
 var _ inspect.SessionContext = (*peer)(nil)
@@ -66,7 +67,7 @@ func (p *peer) Values() *sync.Map       { return &p.values }
 // VisibleCatalog returns the back end's catalog for the protocol version in
 // use after the inspector's list filtering for this client (D50).
 func (p *peer) VisibleCatalog(backendName string) *inspect.Catalog {
-	if c := p.visibleCatalog(context.Background(), backendName); c != nil {
+	if c := p.inspectorVisible(backendName); c != nil {
 		return c.Inspect(backendName)
 	}
 	return nil
@@ -125,6 +126,18 @@ func (p *peer) checkCredential(ctx context.Context, info *authz.Info, accepted f
 	}
 	p.logger.Error("inspector returned an invalid action for a credential update; denying", "action", v.Action)
 	return inspect.DenyWith("denied: policy evaluation failed")
+}
+
+// offerCredential offers a newer token of the same client identity, accepted
+// on another binding of the client, to this one (stateless clients with
+// listen streams on other connections, §5 point 6): the inspector decides
+// as for any credential update. Older or foreign tokens are ignored.
+func (p *peer) offerCredential(info *authz.Info, accepted func(*authz.Info)) {
+	old := p.auth.Load()
+	if old == nil || info == nil || old.Identity() != info.Identity() || !info.Expiry.After(old.Expiry) {
+		return
+	}
+	p.checkCredential(context.Background(), info, accepted)
 }
 
 // sameToken reports whether two verified tokens are the same token.

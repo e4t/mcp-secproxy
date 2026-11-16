@@ -259,11 +259,8 @@ func (a *Aggregate) memberUpdated(*backend.Entry) {
 	for _, s := range a.Sessions() {
 		s.rebuild()
 	}
-	cat := mirrorCatalog(a.statelessCat.Load())
 	for _, b := range a.allBindings() {
-		for _, ls := range b.activeListens() {
-			ls.mirror.syncCatalog(cat)
-		}
+		b.resyncListens()
 	}
 }
 

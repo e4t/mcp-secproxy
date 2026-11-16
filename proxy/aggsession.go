@@ -158,7 +158,7 @@ func (s *AggSession) start(ctx context.Context, init *mcp.InitializeParams, vers
 	s.srv = mcp.NewServer(shown.ServerInfo, opts)
 	s.srv.AddReceivingMiddleware(s.frontMiddleware)
 	s.mirror.init(s.srv, nil, s.logger)
-	s.mirror.syncCatalog(mirrorCatalog(cat))
+	s.mirror.syncCatalog(mirrorCatalog(s.visibleMerged(ctx, s.agg.identity(), cat)))
 	return nil
 }
 
@@ -219,14 +219,14 @@ func (s *AggSession) memberCatalogs() []memberCatalog {
 	return out
 }
 
-// rebuild re-merges the catalog and updates the mirror; the SDK sends
-// */list_changed for what changed.
+// rebuild re-merges the catalog and updates the mirror with the part
+// visible to the client; the SDK sends */list_changed for what changed.
 func (s *AggSession) rebuild() {
 	s.catMu.Lock()
 	defer s.catMu.Unlock()
 	cat := buildAggregateCatalog(s.agg.identity(), s.memberCatalogs())
 	s.cat.Store(cat)
-	s.mirror.syncCatalog(mirrorCatalog(cat))
+	s.mirror.syncCatalog(mirrorCatalog(s.visibleMerged(context.Background(), s.agg.identity(), cat)))
 }
 
 func (s *AggSession) memberVersions() string {
@@ -253,7 +253,11 @@ func (s *AggSession) Begin() (end func()) { return s.life.begin() }
 // UpdateCredential applies the token of a request of this session; see
 // Session.UpdateCredential.
 func (s *AggSession) UpdateCredential(ctx context.Context, info *authz.Info) inspect.Verdict {
-	return s.checkCredential(ctx, info, s.life.armDeadline)
+	return s.checkCredential(ctx, info, func(info *authz.Info) {
+		s.life.armDeadline(info)
+		// What the client may see can change with its claims (§5 point 6).
+		go s.rebuild()
+	})
 }
 
 // CancelRequest cancels the forwarded request with the given client

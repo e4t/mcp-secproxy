@@ -44,6 +44,9 @@ References `Dnn` / `§n` point into `DESIGN.md`. Conventions as in M1 and M2.
   then sends `list_changed` exactly when visibility changed.
 - Stateless bindings: listen streams likewise mirror the visible catalog of their binding and are
   re-synced on credential updates of that binding and on catalog changes.
+- Listen streams usually run on a connection (binding) of their own: a newer token accepted on
+  one binding is offered to the other bindings of the same identity with open listen streams
+  (D65).
 
 ### WP3 — Metrics endpoint
 

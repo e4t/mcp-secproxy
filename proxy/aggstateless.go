@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/e4t/mcp-secproxy/authz"
 	"github.com/e4t/mcp-secproxy/backend"
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
@@ -73,7 +74,11 @@ func (a *Aggregate) Stateless(ctx context.Context, info RequestInfo) (*Stateless
 		if err := b.open(ctx); err != nil {
 			return nil, err
 		}
-		switch v := b.checkCredential(ctx, info.Auth, nil); v.Action {
+		accepted := func(newer *authz.Info) {
+			go b.resyncListens()
+			go a.propagateCredential(b, newer)
+		}
+		switch v := b.checkCredential(ctx, info.Auth, accepted); v.Action {
 		case inspect.Allow:
 			return b.newRequest(ctx, info), nil
 		case inspect.Terminate:
@@ -147,6 +152,17 @@ func withoutNotifications(caps *mcp.ServerCapabilities) *mcp.ServerCapabilities 
 		c.Resources = &mcp.ResourceCapabilities{}
 	}
 	return &c
+}
+
+// propagateCredential offers a token accepted on binding src to the other
+// bindings of the same client identity with open listen streams (§5 point
+// 6, see Route.propagateCredential).
+func (a *Aggregate) propagateCredential(src *aggBinding, info *authz.Info) {
+	for _, b := range a.allBindings() {
+		if b != src && len(b.activeListens()) > 0 {
+			b.offerCredential(info, func(*authz.Info) { b.resyncListens() })
+		}
+	}
 }
 
 // statelessCatalogFor returns a member's cached catalog in the version used
@@ -272,7 +288,16 @@ func (b *aggBinding) shutdown() {
 func (b *aggBinding) listenPeer() *peer         { return &b.peer }
 func (b *aggBinding) hostDone() <-chan struct{} { return b.done }
 func (b *aggBinding) listenCatalog() *backend.Catalog {
-	return mirrorCatalog(b.agg.statelessCat.Load())
+	return mirrorCatalog(b.visibleMerged(context.Background(), b.agg.identity(), b.agg.statelessCat.Load()))
+}
+
+// resyncListens brings the binding's listen streams in line with the merged
+// catalog visible to the client (§4.7.2, §5 point 6).
+func (b *aggBinding) resyncListens() {
+	cat := b.listenCatalog()
+	for _, ls := range b.activeListens() {
+		ls.mirror.syncCatalog(cat)
+	}
 }
 
 func (b *aggBinding) addListen(ls *listenServer) func() {

@@ -103,9 +103,21 @@ type listenHost interface {
 	listenCatalog() *backend.Catalog
 }
 
-func (b *binding) listenPeer() *peer               { return &b.peer }
-func (b *binding) hostDone() <-chan struct{}       { return b.done }
-func (b *binding) listenCatalog() *backend.Catalog { return b.route.currentCatalog() }
+func (b *binding) listenPeer() *peer         { return &b.peer }
+func (b *binding) hostDone() <-chan struct{} { return b.done }
+func (b *binding) listenCatalog() *backend.Catalog {
+	return b.visibleCatalog(context.Background(), b.backend)
+}
+
+// resyncListens brings the binding's listen streams in line with the
+// catalog visible to the client, after a catalog or claim change (§4.7.2,
+// §5 point 6).
+func (b *binding) resyncListens() {
+	cat := b.listenCatalog()
+	for _, ls := range b.activeListens() {
+		ls.mirror.syncCatalog(cat)
+	}
+}
 
 func (b *binding) addListen(ls *listenServer) func() {
 	b.mu.Lock()
@@ -173,7 +185,11 @@ func (r *Route) Stateless(ctx context.Context, info RequestInfo) (*StatelessRequ
 		if err := b.open(ctx); err != nil {
 			return nil, err
 		}
-		switch v := b.checkCredential(ctx, info.Auth, nil); v.Action {
+		accepted := func(newer *authz.Info) {
+			go b.resyncListens()
+			go r.propagateCredential(b, newer)
+		}
+		switch v := b.checkCredential(ctx, info.Auth, accepted); v.Action {
 		case inspect.Allow:
 			return r.newStatelessRequest(ctx, entry, b, info), nil
 		case inspect.Terminate:
@@ -686,12 +702,30 @@ func (r *Route) currentCatalog() *backend.Catalog {
 	return r.opts.Cache.Get(r.opts.Backend).Catalog(config.ProtocolVersion20260728)
 }
 
+// propagateCredential offers a token accepted on binding src to the other
+// bindings of the same client identity with open listen streams, which
+// usually run on connections of their own (§5 point 6).
+func (r *Route) propagateCredential(src *binding, info *authz.Info) {
+	r.mu.Lock()
+	var others []*binding
+	for _, b := range r.bindings {
+		if b != src {
+			others = append(others, b)
+		}
+	}
+	r.mu.Unlock()
+	for _, b := range others {
+		if len(b.activeListens()) > 0 {
+			b.offerCredential(info, func(*authz.Info) { b.resyncListens() })
+		}
+	}
+}
+
 // catalogUpdated brings the listen streams of all stateless clients in line
-// with a new cache entry; the SDK sends */list_changed where the catalog
-// changed (§4.7.2).
+// with a new cache entry; the SDK sends */list_changed where what a client
+// may see changed (§4.7.2).
 func (r *Route) catalogUpdated(e *backend.Entry) {
-	cat := e.Catalog(config.ProtocolVersion20260728)
-	if cat == nil {
+	if e.Catalog(config.ProtocolVersion20260728) == nil {
 		return
 	}
 	r.mu.Lock()
@@ -701,9 +735,7 @@ func (r *Route) catalogUpdated(e *backend.Entry) {
 	}
 	r.mu.Unlock()
 	for _, b := range bindings {
-		for _, ls := range b.activeListens() {
-			ls.mirror.syncCatalog(cat)
-		}
+		b.resyncListens()
 	}
 }
 

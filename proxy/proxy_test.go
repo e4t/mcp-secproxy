@@ -50,10 +50,12 @@ type recorder struct {
 	routed   []string // "direction kind method@backend"
 	closes   int
 	inspect  func(*inspect.Message) (inspect.Verdict, error)
-	open     func() error
-	cred     func(inspect.CredentialUpdate) (inspect.Verdict, error)
-	updates  []inspect.CredentialUpdate
-	starts   int // back-end instances started
+	// inspectCtx, if set, is used instead of inspect.
+	inspectCtx func(inspect.SessionContext, *inspect.Message) (inspect.Verdict, error)
+	open       func() error
+	cred       func(inspect.CredentialUpdate) (inspect.Verdict, error)
+	updates    []inspect.CredentialUpdate
+	starts     int // back-end instances started
 }
 
 func (r *recorder) OnCredentialUpdate(_ context.Context, _ inspect.SessionContext, u inspect.CredentialUpdate) (inspect.Verdict, error) {
@@ -93,11 +95,14 @@ func (r *recorder) OnSessionOpen(context.Context, inspect.SessionContext) error 
 	return nil
 }
 
-func (r *recorder) Inspect(_ context.Context, _ inspect.SessionContext, m *inspect.Message) (inspect.Verdict, error) {
+func (r *recorder) Inspect(_ context.Context, s inspect.SessionContext, m *inspect.Message) (inspect.Verdict, error) {
 	r.mu.Lock()
 	r.messages = append(r.messages, fmt.Sprintf("%v %v %s", m.Direction, m.Kind, m.Method))
 	r.routed = append(r.routed, fmt.Sprintf("%v %v %s@%s", m.Direction, m.Kind, m.Method, m.Backend))
 	r.mu.Unlock()
+	if r.inspectCtx != nil {
+		return r.inspectCtx(s, m)
+	}
 	if r.inspect != nil {
 		return r.inspect(m)
 	}

@@ -76,9 +76,15 @@ func TestVisibleCatalogAndFilters(t *testing.T) {
 	if s.VisibleCatalog("other") != nil {
 		t.Error("VisibleCatalog of a foreign back end")
 	}
-	// Synthetic list inspection happens once per catalog and token.
-	if n := synthetic.Load(); n != 1 {
-		t.Errorf("%d synthetic tools/list inspections, want 1 (memoized)", n)
+	// Synthetic list inspection happens once per catalog and token for the
+	// visible catalog, plus once for the session's mirror (live catalog).
+	if n := synthetic.Load(); n != 2 {
+		t.Errorf("%d synthetic tools/list inspections, want 2", n)
+	}
+	s.VisibleCatalog("fs")
+	cs.ListTools(context.Background(), nil)
+	if n := synthetic.Load(); n != 2 {
+		t.Errorf("%d synthetic tools/list inspections after reuse, want still 2 (memoized)", n)
 	}
 }
 
@@ -89,9 +95,6 @@ func TestFilterDisabled(t *testing.T) {
 	_, cs := connect(t, newTestRoute(t, rec, mentioning), nil)
 	if got := cs.InitializeResult().Instructions; got != "Use `tool0` first.\n\nCall `tool1` for more." {
 		t.Errorf("instructions without filter = %q", got)
-	}
-	if synthetic.Load() != 0 {
-		t.Error("synthetic inspection without anyone asking for the visible catalog")
 	}
 }
 

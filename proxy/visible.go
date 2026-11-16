@@ -19,16 +19,30 @@ import (
 type visibleEntry struct {
 	source *backend.Catalog
 	auth   *authz.Info
-	vis    *backend.Catalog // nil while being computed
+	vis    *backend.Catalog // set before done is closed
+	done   chan struct{}    // closed when vis is computed
 }
 
 // visibleCatalog returns back end be's catalog after the inspector's list
 // filtering for this client. The proxy runs the catalog's lists through the
 // inspector as synthetic list responses (Message.Synthetic); the result is
-// memoized until the catalog or the client's token changes. While it is
-// being computed — e.g. if the inspector asks for it while filtering a list
-// — the unfiltered catalog is returned.
+// memoized until the catalog or the client's token changes. If another
+// goroutine is computing it, visibleCatalog waits for the result. Do not
+// call it from within an inspector evaluation; see inspectorVisible.
 func (p *peer) visibleCatalog(ctx context.Context, be string) *backend.Catalog {
+	return p.visible(ctx, be, true)
+}
+
+// inspectorVisible is visibleCatalog for the inspector
+// (SessionContext.VisibleCatalog), which may ask while the proxy has it
+// filter the lists for that very computation: it never waits, and returns
+// the last completed result — or, before the first one, the unfiltered
+// catalog.
+func (p *peer) inspectorVisible(be string) *backend.Catalog {
+	return p.visible(context.Background(), be, false)
+}
+
+func (p *peer) visible(ctx context.Context, be string, wait bool) *backend.Catalog {
 	c := p.catalogFor(be)
 	if c == nil {
 		return nil
@@ -36,24 +50,39 @@ func (p *peer) visibleCatalog(ctx context.Context, be string) *backend.Catalog {
 	auth := p.auth.Load()
 	p.visMu.Lock()
 	if e := p.vis[be]; e != nil && e.source == c && e.auth == auth {
+		last := p.visLast[be]
 		p.visMu.Unlock()
-		if e.vis == nil {
+		select {
+		case <-e.done:
+			return e.vis
+		default:
+		}
+		if !wait {
+			if last != nil {
+				return last
+			}
 			return c
 		}
-		return e.vis
+		select {
+		case <-e.done:
+			return e.vis
+		case <-ctx.Done():
+			return c
+		}
 	}
 	if p.vis == nil {
-		p.vis = map[string]*visibleEntry{}
+		p.vis, p.visLast = map[string]*visibleEntry{}, map[string]*backend.Catalog{}
 	}
-	e := &visibleEntry{source: c, auth: auth}
+	e := &visibleEntry{source: c, auth: auth, done: make(chan struct{})}
 	p.vis[be] = e
 	p.visMu.Unlock()
 
-	vis := p.computeVisible(ctx, be, c)
+	e.vis = p.computeVisible(ctx, be, c)
+	close(e.done)
 	p.visMu.Lock()
-	e.vis = vis
+	p.visLast[be] = e.vis
 	p.visMu.Unlock()
-	return vis
+	return e.vis
 }
 
 // computeVisible runs the lists of c through the inspector. A list the
@@ -98,6 +127,26 @@ func listLen(res mcp.Result) int {
 		return len(r.ResourceTemplates)
 	}
 	return 0
+}
+
+// visibleMerged merges the members' visible catalogs (D40, D50): what an
+// aggregate's mirror shows the client. Resources whose URI the aggregate
+// routes to another member are left out, as in lists (D39).
+func (p *peer) visibleMerged(ctx context.Context, ident aggregateIdentity, full *aggregateCatalog) *aggregateCatalog {
+	parts := make([]memberCatalog, 0, len(full.members))
+	for _, mc := range full.members {
+		if mc.Catalog != nil {
+			vis := p.visibleCatalog(ctx, mc.Name)
+			if vis == nil {
+				vis = &backend.Catalog{}
+			}
+			c := *vis
+			c.Resources = ownResources(full, mc.Name, vis.Resources)
+			mc.Catalog = &c
+		}
+		parts = append(parts, mc)
+	}
+	return buildAggregateCatalog(ident, parts)
 }
 
 // hasEntries reports whether a catalog offers anything.
