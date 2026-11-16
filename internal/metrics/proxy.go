@@ -32,6 +32,8 @@ type Proxy struct {
 	DeadlineCuts *Counter
 	// InsistDetections counts clients recognised as insisting (D45).
 	InsistDetections *Counter
+	// Replays counts cancel-and-replay steps by outcome (D47).
+	Replays *Counter
 }
 
 // NewProxy creates the proxy's metrics in a new registry.
@@ -62,6 +64,8 @@ func NewProxy(version string) *Proxy {
 			"Streams cut at their token deadline (request: -31003 sent, listen, get).", "route", "stream"),
 		InsistDetections: r.NewCounter("mcp_secproxy_insist_detections_total",
 			"Clients recognised as insisting on the non-preferred protocol version."),
+		Replays: r.NewCounter("mcp_secproxy_replays_total",
+			"Cancel-and-replay steps (input-required, completed, fresh, rejected, round-limit).", "route", "backend", "outcome"),
 	}
 }
 

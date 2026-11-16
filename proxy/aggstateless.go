@@ -440,6 +440,9 @@ func (b *aggBinding) forwardCall(ctx context.Context, method string, req mcp.Req
 	if err != nil {
 		return nil, err
 	}
+	if raw, ok := p.(*mcp.CallToolParamsRaw); ok && method == "tools/call" && b.replayable(mc, raw) {
+		return b.forwardReplayable(ctx, m, inst, mc, id, raw)
+	}
 	ctx, done := m.inflight.add(ctx, p, id)
 	defer done()
 	res, err := callBackend(ctx, inst.Session(), method, forMember(inst, p))
@@ -465,6 +468,10 @@ var protocolMetaKeys = []string{mcp.MetaKeyProtocolVersion, mcp.MetaKeyClientInf
 func forMember[P mcp.Params](inst *backend.Instance, p P) P {
 	if inst.ProtocolVersion() >= config.ProtocolVersion20260728 {
 		return p
+	}
+	if raw, ok := any(p).(*mcp.CallToolParamsRaw); ok {
+		// Nor does it understand multi-round-trip fields (D47).
+		p = any(withoutReplayFields(raw)).(P)
 	}
 	m := meta(p)
 	if !slices.ContainsFunc(protocolMetaKeys, func(k string) bool { _, ok := m[k]; return ok }) {
@@ -539,7 +546,7 @@ func (m *statelessMember) instance(ctx context.Context) (*backend.Instance, erro
 		ClientOptions: &mcp.ClientOptions{
 			// A stateless client cannot answer server-to-client requests
 			// (D14).
-			Capabilities:               &mcp.ClientCapabilities{},
+			Capabilities:               replayCapabilities(e, version),
 			MultiRoundTrip:             &mcp.MultiRoundTripOptions{Disabled: true},
 			ToolListChangedHandler:     func(context.Context, *mcp.ToolListChangedRequest) {},
 			PromptListChangedHandler:   func(context.Context, *mcp.PromptListChangedRequest) {},
@@ -600,7 +607,9 @@ func (m *statelessMember) backMiddleware(next mcp.MethodHandler) mcp.MethodHandl
 		b := m.b
 		defer b.recoverPanic(method, &err)
 		switch method {
-		case "sampling/createMessage", "elicitation/create", "roots/list":
+		case "elicitation/create":
+			return m.elicit(ctx, method, req)
+		case "sampling/createMessage", "roots/list":
 			msg := &inspect.Message{Direction: inspect.ServerToClient, Kind: inspect.Request,
 				Method: method, ID: requestID(req), Backend: m.name}
 			msg.Payload, _ = marshalValue(req.GetParams())

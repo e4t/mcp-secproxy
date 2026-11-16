@@ -205,11 +205,16 @@ type Instructions struct {
 	Text string `yaml:"text"`
 }
 
-// ElicitationReplay configures cancel and replay (D47). Not supported before
-// milestone M3.
+// ElicitationReplay configures cancel and replay (D47, D64): elicitations of
+// an old member answered by 2026-07-28 clients on aggregated routes.
 type ElicitationReplay struct {
-	Enabled bool     `yaml:"enabled"`
-	Tools   []string `yaml:"tools"`
+	Enabled bool `yaml:"enabled"`
+	// Tools are enabled in addition to those annotated readOnlyHint or
+	// idempotentHint.
+	Tools []string `yaml:"tools"`
+	// URLMode also replays URL-mode elicitations; form mode is always
+	// replayed.
+	URLMode bool `yaml:"url_mode"`
 }
 
 // RouteAuth holds the per-route OAuth protected-resource settings (D20).

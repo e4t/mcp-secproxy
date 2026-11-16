@@ -40,7 +40,8 @@ const (
 	// between probes).
 	EnvToolsFile = "TB_TOOLS_FILE"
 	// EnvInteractive "1" adds tools exercising server-to-client traffic:
-	// ask, sample, roots, rootscount, progress, addtool, sleep, touch, exit.
+	// ask, ask2, askloop, askurl, sample, roots, rootscount, progress, addtool,
+	// sleep, touch, exit.
 	EnvInteractive = "TB_INTERACTIVE"
 )
 
@@ -171,6 +172,9 @@ func run() error {
 // rootsChanged counts notifications/roots/list_changed received.
 var rootsChanged atomic.Int32
 
+// loops counts executions of askloop and askurl.
+var loops atomic.Int32
+
 func textResult(format string, args ...any) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(format, args...)}}}
 }
@@ -245,6 +249,45 @@ func addInteractiveTools(s *mcp.Server) {
 		case <-time.After(10 * time.Second):
 			return textResult("slept"), nil
 		}
+	})
+	// ask2: elicits a name and an age; safe to repeat (cancel and replay).
+	s.AddTool(&mcp.Tool{Name: "ask2", InputSchema: obj, Annotations: &mcp.ToolAnnotations{IdempotentHint: true}},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			var answers []any
+			for _, q := range []string{"name", "age"} {
+				res, err := req.Session.Elicit(ctx, &mcp.ElicitParams{
+					Message: "What is your " + q + "?",
+					RequestedSchema: map[string]any{"type": "object",
+						"properties": map[string]any{q: map[string]any{"type": "string"}}},
+				})
+				if err != nil {
+					return nil, err
+				}
+				answers = append(answers, res.Content[q])
+			}
+			return textResult("%v %v", answers[0], answers[1]), nil
+		})
+	// askloop: asks a different question on every execution.
+	add("askloop", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		n := loops.Add(1)
+		res, err := req.Session.Elicit(ctx, &mcp.ElicitParams{
+			Message:         fmt.Sprintf("Question %d?", n),
+			RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return textResult("%s", res.Action), nil
+	})
+	// askurl: a URL-mode elicitation.
+	add("askurl", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := req.Session.Elicit(ctx, &mcp.ElicitParams{
+			Mode: "url", Message: "Please sign in.", URL: "https://auth.example/login", ElicitationID: fmt.Sprint(loops.Add(1)),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return textResult("%s", res.Action), nil
 	})
 	// exit: ends the process shortly after answering.
 	add("exit", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

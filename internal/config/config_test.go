@@ -207,7 +207,7 @@ func TestWarnings(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	all := strings.Join(cfg.Warnings, "\n")
-	for _, want := range []string{"elicitation_replay is not supported yet", `differs from the route path "/mcp/fs"`} {
+	for _, want := range []string{"elicitation_replay only takes effect for members of aggregates", `differs from the route path "/mcp/fs"`} {
 		if !strings.Contains(all, want) {
 			t.Errorf("warnings %q do not contain %q", all, want)
 		}

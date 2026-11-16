@@ -29,6 +29,7 @@ import (
 	"github.com/e4t/mcp-secproxy/internal/config"
 	"github.com/e4t/mcp-secproxy/internal/insist"
 	"github.com/e4t/mcp-secproxy/internal/metrics"
+	"github.com/e4t/mcp-secproxy/internal/reqstate"
 	"github.com/e4t/mcp-secproxy/internal/version"
 	"github.com/e4t/mcp-secproxy/proxy"
 )
@@ -46,6 +47,7 @@ type Server struct {
 	verifier authz.TokenVerifier // nil if auth is disabled
 	insist   *insist.Tracker
 	metrics  *metrics.Proxy
+	replay   *reqstate.Ring
 	keys     *authz.JWKSProvider
 
 	mu         sync.Mutex
@@ -105,6 +107,11 @@ func New(cfg *config.Config, ins inspect.Inspector, logger *slog.Logger, opts ..
 	id := cfg.HTTP.InsistDetection
 	s.insist = insist.New(id.RetryWindow, id.Remember, id.MaxEntries)
 	s.insist.Detected = func() { m.InsistDetections.Inc() }
+	ring, err := reqstate.NewRing(cfg.RequestState.MaxAge, cfg.RequestState.KeyLifetime)
+	if err != nil {
+		return nil, err
+	}
+	s.replay = ring
 	m.Registry.NewGaugeFunc("mcp_secproxy_insist_tracked_clients",
 		"Clients currently tracked by insist detection.", func() float64 { return float64(s.insist.Len()) })
 	s.table.Store(&routingTable{routes: map[string]*routeEntry{}, metadata: map[string]http.Handler{}})
@@ -320,6 +327,8 @@ func (s *Server) rebuild() {
 				GracePeriod: cfg.HTTP.GracePeriod,
 				CloseMargin: s.closeMargin(cfg),
 				Insist:      s.insist,
+				Replay:      s.replay,
+				OnReplay:    func(route, member, outcome string) { s.metrics.Replays.Inc(route, member, outcome) },
 			})}
 			s.aggregates[ac.Name] = st
 		}

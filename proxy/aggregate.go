@@ -20,6 +20,7 @@ import (
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
 	"github.com/e4t/mcp-secproxy/internal/insist"
+	"github.com/e4t/mcp-secproxy/internal/reqstate"
 )
 
 // AggregateOptions configure an Aggregate.
@@ -44,6 +45,11 @@ type AggregateOptions struct {
 	// Insist recognises clients insisting on the non-preferred version
 	// (D45); nil disables insist detection.
 	Insist *insist.Tracker
+	// Replay seals and checks requestState tokens for cancel and replay
+	// (D47, D49); nil disables it.
+	Replay *reqstate.Ring
+	// OnReplay, if set, is told the outcome of every replay step (metrics).
+	OnReplay func(route, member, outcome string)
 }
 
 // Aggregate is an aggregated route: several back ends ("members") behind one

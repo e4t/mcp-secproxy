@@ -209,8 +209,11 @@ func (c *Config) validateBackends(fail, warn func(string, ...any)) {
 			fail("%s: instructions.mode: must be passthrough, replace, append or drop, got %q", where, b.Instructions.Mode)
 		}
 
-		if b.ElicitationReplay.Enabled {
-			warn("%s: elicitation_replay is not supported yet (milestone M3) and is ignored", where)
+		if b.ElicitationReplay.Enabled && !c.isMember(b.Name) {
+			warn("%s: elicitation_replay only takes effect for members of aggregates (2026-07-28 clients)", where)
+		}
+		if slices.Contains(b.ElicitationReplay.Tools, "") {
+			fail("%s: elicitation_replay.tools: empty tool name", where)
 		}
 		if !b.Expose.Path && !c.isMember(b.Name) {
 			warn("%s: expose.path is false and back end %q is no member of an aggregate, so it is not reachable", where, b.Name)

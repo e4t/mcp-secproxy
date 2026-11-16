@@ -52,6 +52,11 @@ type State struct {
 	Call []byte `json:"c"`
 	// Answers are the elicitations answered so far, in order.
 	Answers []Answer `json:"a,omitempty"`
+	// Pending is the hash of the elicitation asked in the last round, and
+	// PendingID its input-request ID; the client's answer comes with the
+	// repeat (inputResponses[PendingID]).
+	Pending   []byte `json:"p,omitempty"`
+	PendingID string `json:"pi,omitempty"`
 	// Round counts the input-required results of the call so far.
 	Round  int       `json:"n"`
 	Expiry time.Time `json:"e"`
