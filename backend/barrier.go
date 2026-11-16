@@ -14,6 +14,7 @@ import (
 
 // notificationBarrier restores the order of a back end's messages.
 //
+// SDK workaround S1 (go-sdk c15e86b, docs/sdk-notes.md):
 // The SDK's JSON-RPC connection delivers responses directly from its read
 // loop to the waiting call, but queues incoming notifications for a handler
 // goroutine. A response can therefore overtake notifications the back end

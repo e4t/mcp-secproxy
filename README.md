@@ -41,6 +41,9 @@ make race      # tests with the race detector
 The Makefile keeps the Go module and build caches inside the repository (`.gomodcache`,
 `.gocache`); like `vendor/` and `bin/` they are not checked in.
 
+The proxy is built on the MCP Go SDK at a pinned commit; SDK behaviour it works around or relies
+on is listed in [docs/sdk-notes.md](docs/sdk-notes.md) — to be checked whenever the pin moves.
+
 ## Running
 
 ```sh

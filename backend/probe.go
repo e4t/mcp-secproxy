@@ -186,6 +186,7 @@ func stripUnsupported(caps *mcp.ServerCapabilities) *mcp.ServerCapabilities {
 // registers the tool on a throw-away server: the SDK's AddTool panics on
 // invalid schemas (G11), so this catches exactly the cases that would crash
 // the proxy when mirroring the tool later.
+// SDK workaround S2 (go-sdk c15e86b, docs/sdk-notes.md).
 func ValidateTool(t *mcp.Tool) (reason string) {
 	defer func() {
 		if r := recover(); r != nil {

@@ -201,9 +201,11 @@ func (s *AggSession) forwardCall(ctx context.Context, method string, req mcp.Req
 
 // memberResult removes the per-result protocol fields of 2026-07-28
 // (SEP-2575) from a member's result: resultType, and the member's own
-// serverInfo in _meta, which would reveal it behind the aggregate. Toward
-// 2026-07-28 clients the front server sets both again, with the aggregate's
-// identity; 2025-11-25 clients get neither.
+// serverInfo in _meta, which would reveal it behind the aggregate: the
+// SDK's front server adds its own serverInfo only where none is present.
+// Toward 2026-07-28 clients the front server then sets both, with the
+// aggregate's identity; 2025-11-25 clients get neither.
+// SDK workaround S8 (go-sdk c15e86b, docs/sdk-notes.md).
 func memberResult(res mcp.Result) mcp.Result {
 	data, err := marshalValue(res)
 	if err != nil || data == nil {
@@ -220,6 +222,7 @@ func memberResult(res mcp.Result) mcp.Result {
 	if !hasType && !hasInfo {
 		return res
 	}
+	// SDK workaround S7 (go-sdk c15e86b, docs/sdk-notes.md):
 	// ResultType cannot be cleared directly (it is promoted from an
 	// unexported embedded struct), so the result is rebuilt without both.
 	delete(fields, "resultType")
@@ -450,6 +453,7 @@ func (s *AggSession) forwardRootsChanged(ctx context.Context, method string, req
 
 // notifyRootsChanged toggles the placeholder root of the member's client
 // (see Session.notifyRootsChanged).
+// SDK workaround S4 (go-sdk c15e86b, docs/sdk-notes.md).
 func (m *member) notifyRootsChanged(inst *backend.Instance) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -516,6 +520,7 @@ func (m *member) forwardToClient(ctx context.Context, method string, req mcp.Req
 	}
 	p := v.(mcp.Params)
 	fwd := p
+	// SDK workaround S3 (go-sdk c15e86b, docs/sdk-notes.md):
 	// meta guards against typed nil params (e.g. roots/list).
 	if rp, ok := p.(mcp.RequestParams); ok && meta(p) != nil && rp.GetProgressToken() != nil {
 		token, release := s.progress.add(m, rp.GetProgressToken())

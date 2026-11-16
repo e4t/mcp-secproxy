@@ -178,6 +178,7 @@ func cursor(p mcp.Params) string {
 }
 
 // meta returns the _meta of params, which may be a typed nil.
+// SDK workaround S3 (go-sdk c15e86b, docs/sdk-notes.md).
 func meta(p mcp.Params) mcp.Meta {
 	rv := reflect.ValueOf(p)
 	if !rv.IsValid() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {

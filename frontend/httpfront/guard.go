@@ -23,7 +23,7 @@ var errStreamClosed = errors.New("stream closed: authorization expired")
 // limit), or after the stream was closed deliberately at its deadline. Each
 // write is checked under a lock, so the rule holds even if a timer loses a
 // race; the SDK writes every SSE event with a single Write, so events are
-// never torn.
+// never torn (SDK assumption S9, go-sdk c15e86b, docs/sdk-notes.md).
 //
 // The handler gets its own header map: the deadline timer may start the
 // response from another goroutine (cutWithError), and http.Header is not

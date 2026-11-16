@@ -134,6 +134,7 @@ func (b *Backend) emit(e inspect.BackendEvent) {
 // have been handled by the receiving middleware. Call it after a request
 // returns, before answering the client: the SDK may deliver a response
 // before notifications that preceded it (see notificationBarrier).
+// SDK workaround S1 (go-sdk c15e86b, docs/sdk-notes.md).
 func (i *Instance) AwaitNotifications(ctx context.Context) { i.barrier.Wait(ctx) }
 
 // Client returns the MCP client of the instance.

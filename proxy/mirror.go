@@ -165,6 +165,7 @@ func apply[T any](have map[string]string, want map[string]T, add func(T) error, 
 
 // guard turns a panic of the SDK's Add* methods (invalid definitions) into
 // an error.
+// SDK workaround S2 (go-sdk c15e86b, docs/sdk-notes.md).
 func guard(f func()) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

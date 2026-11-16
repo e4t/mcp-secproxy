@@ -154,6 +154,7 @@ func (s *Session) resync() {
 // notifications/roots/list_changed. The SDK client only sends that
 // notification when its own roots change; the back end's roots/list itself is
 // answered by forwarding to the client, so the placeholder is never seen.
+// SDK workaround S4 (go-sdk c15e86b, docs/sdk-notes.md).
 const rootsChangedURI = "secproxy:roots-changed"
 
 // notifyRootsChanged tells the back end that the client's roots changed, by

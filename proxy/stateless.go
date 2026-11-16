@@ -400,6 +400,7 @@ func (r *Route) newStatelessRequest(ctx context.Context, e *backend.Entry, b *bi
 // prepareListen fills the listen mirror while the server has no session yet
 // if the request may be subscriptions/listen: the SDK then schedules no
 // (spurious) list_changed for the initial entries.
+// SDK workaround S5 (go-sdk c15e86b, docs/sdk-notes.md).
 func (q *StatelessRequest) prepareListen(method string) {
 	if method == "" || method == "subscriptions/listen" {
 		ls := &listenServer{srv: q.Server}
@@ -583,6 +584,7 @@ func (q *StatelessRequest) listen(ctx context.Context, method string, req mcp.Re
 // handler runs, after the mirror's initial sync; a change in between would be
 // lost. So the mirror is synced once more after the acknowledgment; only real
 // differences cause notifications.
+// SDK workaround S6 (go-sdk c15e86b, docs/sdk-notes.md).
 func (q *StatelessRequest) sendingMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		res, err := next(ctx, method, req)

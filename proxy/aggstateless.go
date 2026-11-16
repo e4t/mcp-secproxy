@@ -432,7 +432,10 @@ var protocolMetaKeys = []string{mcp.MetaKeyProtocolVersion, mcp.MetaKeyClientInf
 // sent to a member instance: an old member must not see the client's
 // per-request protocol fields, which would mark the request as 2026-07-28
 // (new → old, D42); its SDK client speaks 2025-11-25 with the proxy's
-// capabilities (D14). A new member gets them unchanged, as on single routes.
+// capabilities (D14). The SDK client fills these fields only where they are
+// absent, so the client's values would be passed on unless removed here. A
+// new member gets them unchanged, as on single routes.
+// SDK workaround S8 (go-sdk c15e86b, docs/sdk-notes.md).
 func forMember[P mcp.Params](inst *backend.Instance, p P) P {
 	if inst.ProtocolVersion() >= config.ProtocolVersion20260728 {
 		return p
