@@ -38,9 +38,11 @@ func Load(path string, ov Overrides) (*Config, error) {
 	cfg.Path = path
 	if ov.DisableTLS {
 		cfg.TLS.Enabled = false
+		cfg.Metrics.TLS.Enabled = false
 	}
 	if ov.DisableAuth {
 		cfg.Auth.Enabled = false
+		cfg.Metrics.Auth = MetricsAuth{}
 	}
 
 	dir := cfg.BackendsDir

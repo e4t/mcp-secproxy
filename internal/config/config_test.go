@@ -274,3 +274,54 @@ func TestAggregates(t *testing.T) {
 		})
 	}
 }
+
+func TestMetricsConfig(t *testing.T) {
+	backends := map[string]string{"fs.yaml": validBackend}
+	loopbackMain := strings.Replace(validMain, `":8443"`, `"127.0.0.1:8443"`, 1)
+	noAuthMain := "listen: \"127.0.0.1:8443\"\ntls: {cert: /etc/c.pem, key: /etc/k.pem}\nauth: {enabled: false}\n"
+	for _, tc := range []struct {
+		name    string
+		main    string // default validMain
+		metrics string
+		ov      Overrides
+		err     string // "" = valid
+		warn    bool
+	}{
+		{"disabled", "", "", Overrides{}, "", false},
+		{"loopback without auth", "", "metrics: {listen: 127.0.0.1:9464}", Overrides{}, "", true},
+		{"non-loopback without TLS", "", "metrics: {listen: ':9464', auth: {bearer: {resource: https://proxy.example/metrics}}}", Overrides{}, "TLS and client certificates or bearer tokens", false},
+		{"non-loopback without auth", "", "metrics: {listen: ':9464', tls: {enabled: true}}", Overrides{}, "TLS and client certificates or bearer tokens", false},
+		{"non-loopback with TLS and bearer", "", "metrics: {listen: ':9464', tls: {enabled: true}, auth: {bearer: {resource: https://proxy.example/metrics, required_scopes: [metrics]}}}", Overrides{}, "", false},
+		{"non-loopback with TLS and mTLS", "", "metrics: {listen: ':9464', tls: {enabled: true}, auth: {client_ca: /etc/ca.pem}}", Overrides{}, "", false},
+		{"client_ca without TLS", "", "metrics: {listen: 127.0.0.1:9464, auth: {client_ca: /etc/ca.pem}}", Overrides{}, "requires metrics.tls.enabled", false},
+		{"bearer requires auth", noAuthMain, "metrics: {listen: 127.0.0.1:9464, auth: {bearer: {resource: https://proxy.example/metrics}}}", Overrides{}, "requires auth to be enabled", false},
+		{"--insecure-no-auth clears metrics auth", loopbackMain, "metrics: {listen: 127.0.0.1:9464, auth: {bearer: {resource: https://proxy.example/metrics}}}", Overrides{DisableAuth: true}, "", true},
+		{"--insecure-no-tls off loopback", loopbackMain, "metrics: {listen: ':9464', tls: {enabled: true}, auth: {bearer: {resource: https://proxy.example/metrics}}}", Overrides{DisableTLS: true}, "metrics.listen: TLS and", false},
+		{"bad resource", "", "metrics: {listen: 127.0.0.1:9464, auth: {bearer: {resource: metrics}}}", Overrides{}, "must be an absolute URL", false},
+		{"same listener", "", "metrics: {listen: ':8443'}", Overrides{}, "must differ from listen", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := tc.main
+			if main == "" {
+				main = validMain
+			}
+			cfg, err := Load(writeConfig(t, main+tc.metrics+"\n", backends), tc.ov)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("err = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			gotWarn := slices.ContainsFunc(cfg.Warnings, func(w string) bool { return strings.Contains(w, "metrics endpoint") })
+			if gotWarn != tc.warn {
+				t.Errorf("warnings %v, want metrics warning = %v", cfg.Warnings, tc.warn)
+			}
+			if cfg.Metrics.TLS.Enabled && cfg.Metrics.TLS.Cert != "/etc/mcp-secproxy/tls.crt" {
+				t.Errorf("metrics TLS cert %q, want the main listener's", cfg.Metrics.TLS.Cert)
+			}
+		})
+	}
+}

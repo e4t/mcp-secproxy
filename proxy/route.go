@@ -192,7 +192,7 @@ func (r *Route) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 	opened := false
 	defer func() {
 		if !opened {
-			r.opts.Inspector.OnSessionClose(ctx, s, errors.New("session set-up failed"))
+			r.opts.Inspector.OnSessionClose(ctx, s, errSetupFailed)
 		}
 	}()
 

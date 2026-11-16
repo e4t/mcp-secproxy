@@ -153,10 +153,11 @@ const (
 // deadlineActions are the actions at a stream's deadline.
 type deadlineActions struct {
 	kind      streamKind
-	id        json.RawMessage // request id (streamRequest)
-	cancelReq func()          // cancels the forwarded back-end call
-	endListen func()          // ends a listen stream gracefully
-	cancelCtx func()          // ends the HTTP handler
+	id        json.RawMessage     // request id (streamRequest)
+	cancelReq func()              // cancels the forwarded back-end call
+	endListen func()              // ends a listen stream gracefully
+	cancelCtx func()              // ends the HTTP handler
+	onCut     func(stream string) // counts the cut (metrics), may be nil
 }
 
 // armDeadline schedules the stream deadline (token expiry minus close
@@ -166,6 +167,9 @@ func armDeadline(g *guardWriter, expiry time.Time, margin time.Duration, a deadl
 		return func() {}
 	}
 	soft := time.AfterFunc(time.Until(expiry.Add(-margin)), func() {
+		if a.onCut != nil {
+			a.onCut(map[streamKind]string{streamListen: "listen", streamRequest: "request", streamGET: "get"}[a.kind])
+		}
 		switch a.kind {
 		case streamListen:
 			a.endListen() // the SDK sends the completion result (D18)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -82,7 +83,7 @@ func (a *Aggregate) Stateless(ctx context.Context, info RequestInfo) (*Stateless
 		case inspect.Allow:
 			return b.newRequest(ctx, info), nil
 		case inspect.Terminate:
-			b.close(errors.New("inspector terminated the back end on a credential update"))
+			b.close(fmt.Errorf("%w on a credential update", errTerminated))
 			if attempt == 0 {
 				continue
 			}

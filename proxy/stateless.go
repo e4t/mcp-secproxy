@@ -195,7 +195,7 @@ func (r *Route) Stateless(ctx context.Context, info RequestInfo) (*StatelessRequ
 		case inspect.Terminate:
 			// The old back end ends; the request is served by a fresh one
 			// under the new credential.
-			b.close(errors.New("inspector terminated the back end on a credential update"))
+			b.close(fmt.Errorf("%w on a credential update", errTerminated))
 			if attempt == 0 {
 				continue
 			}

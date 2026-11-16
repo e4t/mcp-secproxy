@@ -5,7 +5,7 @@ package proxy
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -119,7 +119,7 @@ func (p *peer) checkCredential(ctx context.Context, info *authz.Info, accepted f
 		}
 		return inspect.Allowed
 	case inspect.Terminate:
-		go p.terminate(errors.New("inspector terminated the session on a credential update"))
+		go p.terminate(fmt.Errorf("%w on a credential update", errTerminated))
 		return v
 	case inspect.Deny:
 		return v

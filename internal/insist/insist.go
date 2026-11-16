@@ -26,6 +26,9 @@ type Tracker struct {
 	window, remember time.Duration
 	max              int
 	now              func() time.Time
+	// Detected, if set, is called when a client is newly recognised as
+	// insisting (for metrics).
+	Detected func()
 
 	mu      sync.Mutex
 	entries map[string]*list.Element // of *entry
@@ -55,17 +58,23 @@ func (t *Tracker) Offer(key string) bool {
 		return false
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	now := t.now()
 	e := t.get(key)
+	detected := false
 	switch {
 	case !e.insisting.IsZero() && now.Before(e.insisting):
 	case !e.rejected.IsZero() && now.Sub(e.rejected) <= t.window:
+		detected = true
 	default:
 		e.rejected, e.insisting = now, time.Time{}
+		t.mu.Unlock()
 		return false
 	}
 	e.rejected, e.insisting = time.Time{}, now.Add(t.remember)
+	t.mu.Unlock()
+	if detected && t.Detected != nil {
+		t.Detected()
+	}
 	return true
 }
 

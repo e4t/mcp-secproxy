@@ -5,7 +5,6 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -284,7 +283,7 @@ func (a *Aggregate) NewSession(ctx context.Context, p SessionParams) (*AggSessio
 	opened := false
 	defer func() {
 		if !opened {
-			a.opts.Inspector.OnSessionClose(ctx, s, errors.New("session set-up failed"))
+			a.opts.Inspector.OnSessionClose(ctx, s, errSetupFailed)
 		}
 	}()
 

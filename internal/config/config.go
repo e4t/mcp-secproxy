@@ -31,6 +31,7 @@ type Config struct {
 	BackendsDir  string       `yaml:"backends_dir"`
 	Aggregates   []Aggregate  `yaml:"aggregates"`
 	Inspector    Inspector    `yaml:"inspector"`
+	Metrics      Metrics      `yaml:"metrics"`
 
 	// Path is the main configuration file the configuration was loaded from.
 	Path string `yaml:"-"`
@@ -118,6 +119,44 @@ type Aggregate struct {
 	Title       string `yaml:"title"`
 	Description string `yaml:"description"`
 }
+
+// Metrics configures the metrics endpoint (D63): Prometheus text format at
+// /metrics on a listener of its own.
+type Metrics struct {
+	// Listen is the address of the metrics listener; empty disables it.
+	Listen string      `yaml:"listen"`
+	TLS    MetricsTLS  `yaml:"tls"`
+	Auth   MetricsAuth `yaml:"auth"`
+}
+
+// MetricsTLS configures TLS on the metrics listener.
+type MetricsTLS struct {
+	Enabled bool `yaml:"enabled"`
+	// Cert and Key default to the main listener's.
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
+}
+
+// MetricsAuth configures who may scrape. Either method suffices; without
+// any, everyone may (loopback only).
+type MetricsAuth struct {
+	// ClientCA is a PEM file of CA certificates; a client certificate
+	// verified against it grants access (mTLS, requires TLS).
+	ClientCA string        `yaml:"client_ca"`
+	Bearer   MetricsBearer `yaml:"bearer"`
+}
+
+// MetricsBearer configures JWT bearer tokens for scraping, verified like
+// route tokens (same issuer and keys).
+type MetricsBearer struct {
+	// Resource is the endpoint's identifier, required in the token's aud;
+	// empty disables bearer tokens.
+	Resource       string   `yaml:"resource"`
+	RequiredScopes []string `yaml:"required_scopes"`
+}
+
+// Enabled reports whether the metrics endpoint is enabled.
+func (m *Metrics) Enabled() bool { return m.Listen != "" }
 
 // Inspector selects the compiled-in inspector (D54).
 type Inspector struct {

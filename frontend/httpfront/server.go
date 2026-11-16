@@ -28,6 +28,8 @@ import (
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
 	"github.com/e4t/mcp-secproxy/internal/insist"
+	"github.com/e4t/mcp-secproxy/internal/metrics"
+	"github.com/e4t/mcp-secproxy/internal/version"
 	"github.com/e4t/mcp-secproxy/proxy"
 )
 
@@ -43,6 +45,7 @@ type Server struct {
 	cfg      atomic.Pointer[config.Config]
 	verifier authz.TokenVerifier // nil if auth is disabled
 	insist   *insist.Tracker
+	metrics  *metrics.Proxy
 	keys     *authz.JWKSProvider
 
 	mu         sync.Mutex
@@ -53,8 +56,9 @@ type Server struct {
 	conns   sync.Map // net.Conn → connection ID
 	connSeq atomic.Uint64
 
-	ready chan struct{} // closed when the listener accepts connections
-	addr  atomic.Value  // net.Addr of the listener
+	ready       chan struct{} // closed when the listener accepts connections
+	addr        atomic.Value  // net.Addr of the listener
+	metricsAddr atomic.Value  // net.Addr of the metrics listener, if any
 }
 
 // aggregateState is an aggregated route with the configuration it was
@@ -87,9 +91,12 @@ func New(cfg *config.Config, ins inspect.Inspector, logger *slog.Logger, opts ..
 	for _, opt := range opts {
 		opt(&o)
 	}
+	m := metrics.NewProxy(version.Version)
+	ins = m.Inspector(ins, proxy.CloseReason)
 	s := &Server{
 		logger:     logger,
 		ins:        ins,
+		metrics:    m,
 		routes:     map[string]*proxy.Route{},
 		aggregates: map[string]*aggregateState{},
 		ready:      make(chan struct{}),
@@ -97,6 +104,9 @@ func New(cfg *config.Config, ins inspect.Inspector, logger *slog.Logger, opts ..
 	s.cfg.Store(cfg)
 	id := cfg.HTTP.InsistDetection
 	s.insist = insist.New(id.RetryWindow, id.Remember, id.MaxEntries)
+	s.insist.Detected = func() { m.InsistDetections.Inc() }
+	m.Registry.NewGaugeFunc("mcp_secproxy_insist_tracked_clients",
+		"Clients currently tracked by insist detection.", func() float64 { return float64(s.insist.Len()) })
 	s.table.Store(&routingTable{routes: map[string]*routeEntry{}, metadata: map[string]http.Handler{}})
 	s.cache = backend.NewCache(cfg.Backends, backend.CacheOptions{
 		Allowed:   newestFirst(cfg.HTTP.SupportedProtocolVersions),
@@ -149,6 +159,13 @@ func (s *Server) Run(ctx context.Context) error {
 	unsubscribe := s.cache.OnUpdate(func(*backend.Entry) { s.rebuild() })
 	defer unsubscribe()
 
+	if cfg.Metrics.Enabled() {
+		msrv, err := s.startMetrics(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		defer msrv.Close()
+	}
 	ln, err := s.listen(ctx, cfg)
 	if err != nil {
 		return err
@@ -178,7 +195,7 @@ func (s *Server) Run(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	err = srv.Shutdown(sctx)
-	s.closeAll(errors.New("proxy shutting down"))
+	s.closeAll(proxy.ErrShutdown)
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}

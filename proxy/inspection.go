@@ -63,7 +63,7 @@ func (s *peer) reject(m *inspect.Message, v inspect.Verdict) error {
 		if v.Error != nil && v.Error.Message != "" {
 			reason = v.Error.Message
 		}
-		go s.terminate(fmt.Errorf("inspector: %s", reason))
+		go s.terminate(fmt.Errorf("%w: %s", errTerminated, reason))
 		if m.Kind == inspect.Notification {
 			return errDropped
 		}

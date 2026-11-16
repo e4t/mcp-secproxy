@@ -31,6 +31,17 @@ http:
 
 backends_dir: backends.d              # relative to this file
 
+# Metrics endpoint (Prometheus text format at /metrics), disabled by default.
+metrics:
+  listen: ""                          # e.g. 127.0.0.1:9464
+#  tls:
+#    enabled: true                     # cert/key default to the main listener's
+#  auth:                               # either method suffices; required off loopback
+#    client_ca: /etc/mcp-secproxy/scraper-ca.pem
+#    bearer:
+#      resource: https://mcp.example.com/metrics
+#      required_scopes: [metrics]
+
 # Aggregated endpoints: several back ends under one URL, tools named <namespace>.<tool>.
 aggregates: []
 #  - name: all

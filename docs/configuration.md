@@ -21,6 +21,7 @@ effect after a restart.
 | `listen` | `:8443` | Listen address `host:port`. |
 | `backends_dir` | `backends.d` | Directory with the back-end files; relative to the main file. |
 | `aggregates` | `[]` | Aggregated endpoints, see [below](#aggregates). |
+| `metrics` | disabled | Metrics endpoint, see [below](#metrics). |
 
 ### `tls`
 
@@ -77,6 +78,45 @@ Keys of the cancel-and-replay feature (milestone M3); accepted and validated, no
 |---|---|---|
 | `type` | `passthrough` | Name of the compiled-in inspector; `passthrough` is the only one shipped so far. Changing it requires a restart. |
 | `settings` | `{}` | Passed to the inspector unchanged. |
+
+### `metrics`
+
+Metrics in the Prometheus text format at `/metrics`, on a listener of its own. Labels name
+routes, back ends, methods and outcomes — never clients.
+
+```yaml
+metrics:
+  listen: 127.0.0.1:9464
+  tls:
+    enabled: true                # cert/key default to the main listener's
+  auth:
+    client_ca: /etc/mcp-secproxy/scraper-ca.pem
+    bearer:
+      resource: https://mcp.example.com/metrics
+      required_scopes: [metrics]
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `listen` | — | Address of the metrics listener; empty disables the endpoint. Must differ from `listen`. |
+| `tls.enabled` | `false` | TLS on the metrics listener; `--insecure-no-tls` disables it. |
+| `tls.cert`, `tls.key` | main listener's | Certificate and key. |
+| `auth.client_ca` | — | PEM file of CA certificates: a client certificate issued by one of them grants access (requires TLS). |
+| `auth.bearer.resource` | — | JWT bearer tokens from the configured issuer grant access if they carry this value in `aud` (requires `auth` to be enabled). For Prometheus use an `oauth2` client-credentials scrape configuration. |
+| `auth.bearer.required_scopes` | `[]` | All of these scopes are required; otherwise 403. |
+
+Either a client certificate or a token suffices. On a non-loopback address TLS and at least one
+method are required, as for the main listener; `--insecure-no-auth` removes metrics
+authorization (loopback only).
+
+Metrics (all prefixed `mcp_secproxy_`): `build_info`, `sessions` (open sessions and stateless
+client bindings), `sessions_opened_total`, `sessions_rejected_total`, `sessions_closed_total` (by
+reason: `client-closed`, `connection-closed`, `grace-expired`, `token-expired`,
+`backend-exited`, `member-exited`, `terminated`, …), `requests_total`,
+`inspector_verdicts_total` (modify, deny, terminate, error), `error_responses_total`,
+`synthetic_inspections_total`, `credential_updates_total`, `backend_events_total`
+(`instance-started`, `instance-exited`, `probe-failed`, …), `catalog_probes_total`,
+`token_deadline_cuts_total`, `insist_detections_total`, `insist_tracked_clients`.
 
 ### `aggregates`
 

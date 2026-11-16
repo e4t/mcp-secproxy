@@ -69,6 +69,10 @@ func (c *Config) validate() error {
 		warn("authorization is DISABLED (debugging only)")
 	}
 
+	if c.Metrics.Enabled() {
+		c.validateMetrics(fail, warn)
+	}
+
 	if c.RequestState.MaxAge <= 0 {
 		fail("request_state.max_age: must be positive")
 	} else if c.RequestState.KeyLifetime < 2*c.RequestState.MaxAge {
@@ -316,6 +320,46 @@ func (c *Config) validateRouteAuth(a *RouteAuth, routePath, where string, fail, 
 		a.ResourceMetadataURL = u.Scheme + "://" + u.Host + "/.well-known/oauth-protected-resource" + u.Path
 	} else if m, err := url.Parse(a.ResourceMetadataURL); err != nil || m.Host == "" || m.Scheme != wantScheme {
 		fail("%s: auth.resource_metadata_url: must be an absolute %s URL, got %q", where, wantScheme, a.ResourceMetadataURL)
+	}
+}
+
+// validateMetrics checks the metrics endpoint (D63). Certificate and key
+// default to the main listener's.
+func (c *Config) validateMetrics(fail, warn func(string, ...any)) {
+	m := &c.Metrics
+	host, _, err := net.SplitHostPort(m.Listen)
+	if err != nil {
+		fail("metrics.listen: %v", err)
+		return
+	}
+	if _, port, _ := net.SplitHostPort(m.Listen); m.Listen == c.Listen && port != "0" {
+		fail("metrics.listen: must differ from listen")
+	}
+	if m.TLS.Enabled {
+		if m.TLS.Cert == "" && m.TLS.Key == "" {
+			m.TLS.Cert, m.TLS.Key = c.TLS.Cert, c.TLS.Key
+		}
+		if m.TLS.Cert == "" || m.TLS.Key == "" {
+			fail("metrics.tls: cert and key are required (the main listener has none)")
+		}
+	}
+	hasAuth := m.Auth.ClientCA != "" || m.Auth.Bearer.Resource != ""
+	if m.Auth.ClientCA != "" && !m.TLS.Enabled {
+		fail("metrics.auth.client_ca: requires metrics.tls.enabled")
+	}
+	if b := m.Auth.Bearer; b.Resource != "" {
+		if !c.Auth.Enabled {
+			fail("metrics.auth.bearer: requires auth to be enabled (issuer and keys)")
+		}
+		if u, err := url.Parse(b.Resource); err != nil || u.Scheme == "" || u.Host == "" || u.Fragment != "" {
+			fail("metrics.auth.bearer.resource: must be an absolute URL without fragment, got %q", b.Resource)
+		}
+	}
+	// Start-up safety net, as for the main listener (D48).
+	if !isLoopback(host) && (!m.TLS.Enabled || !hasAuth) {
+		fail("metrics.listen: TLS and client certificates or bearer tokens are required on the non-loopback address %q", m.Listen)
+	} else if !hasAuth {
+		warn("metrics endpoint %s has no authorization (loopback only)", m.Listen)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
 	"github.com/e4t/mcp-secproxy/internal/insist"
+	"github.com/e4t/mcp-secproxy/internal/metrics"
 	"github.com/e4t/mcp-secproxy/proxy"
 )
 
@@ -36,6 +37,7 @@ type routeEntry struct {
 	stateful    http.Handler // SDK handler for old-protocol sessions
 	stateless   http.Handler // SDK handler for 2026-07-28 requests
 	insist      *insist.Tracker
+	metrics     *metrics.Proxy
 	maxBody     int64
 	readTimeout time.Duration
 	closeMargin time.Duration
@@ -50,6 +52,7 @@ func newRouteEntry(r endpoint, path, metadataURL string, auth func(http.Handler)
 		metadataURL: metadataURL,
 		auth:        auth,
 		insist:      s.insist,
+		metrics:     s.metrics,
 		maxBody:     int64(cfg.HTTP.MaxRequestBody),
 		readTimeout: cfg.HTTP.ReadTimeout,
 		logger:      s.logger.With("route", r.Name()),
@@ -157,7 +160,7 @@ func (e *routeEntry) serveInitialize(w http.ResponseWriter, r *http.Request, inf
 	defer func() {
 		end()
 		if !sess.Attached() {
-			sess.Close(errors.New("session not established"))
+			sess.Close(proxy.ErrNotEstablished)
 		}
 	}()
 	ctx := context.WithValue(r.Context(), sessionKey{}, sess)
@@ -222,7 +225,8 @@ func (e *routeEntry) serveGuarded(w http.ResponseWriter, r *http.Request, info *
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	a := deadlineActions{cancelCtx: cancel, endListen: endListen}
+	a := deadlineActions{cancelCtx: cancel, endListen: endListen,
+		onCut: func(stream string) { e.metrics.DeadlineCuts.Inc(e.route.Name(), stream) }}
 	switch {
 	case r.Method == http.MethodGet:
 		a.kind = streamGET

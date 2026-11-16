@@ -89,6 +89,9 @@ type envOptions struct {
 	aggregate bool
 	// aggMembers overrides the aggregate's members.
 	aggMembers []string
+	// metrics, if set, returns the metrics section; dir is the
+	// configuration directory, e.g. for a client CA file.
+	metrics func(dir string) map[string]any
 }
 
 // env is a running proxy with a test authorization server and back end.
@@ -133,6 +136,9 @@ func newEnv(t *testing.T, o envOptions) *env {
 		"tls":    map[string]any{"cert": certFile, "key": keyFile},
 		"auth":   map[string]any{"issuer": ti.URL(), "close_margin": margin.String()},
 		"http":   map[string]any{"preferred_protocol_version": preferred, "grace_period": "1m"},
+	}
+	if o.metrics != nil {
+		mainCfg["metrics"] = o.metrics(dir)
 	}
 	os.Mkdir(filepath.Join(dir, "backends.d"), 0o755)
 	writeYAML(t, filepath.Join(dir, "backends.d", "fs.yaml"), backendCfg)
