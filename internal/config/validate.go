@@ -154,8 +154,8 @@ func (c *Config) validateHTTP(fail func(string, ...any)) {
 	if !slices.Contains(h.SupportedProtocolVersions, h.PreferredProtocolVersion) {
 		fail("http.preferred_protocol_version: %q is not in supported_protocol_versions", h.PreferredProtocolVersion)
 	}
-	if h.InsistDetection.RetryWindow <= 0 || h.InsistDetection.Remember <= 0 {
-		fail("http.insist_detection: retry_window and remember must be positive")
+	if h.InsistDetection.RetryWindow <= 0 || h.InsistDetection.Remember <= 0 || h.InsistDetection.MaxEntries <= 0 {
+		fail("http.insist_detection: retry_window, remember and max_entries must be positive")
 	}
 }
 

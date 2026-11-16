@@ -24,6 +24,9 @@ type endpoint interface {
 	ConnectionClosed(connID string)
 	CloseAll(reason error)
 	Close()
+	// sessionless reports whether old-protocol clients are served without
+	// a session (aggregates without a 2025-11-25 member, D62).
+	sessionless() bool
 }
 
 // session is a stateful session of an old-protocol client.
@@ -46,6 +49,8 @@ func (e routeEndpoint) newSession(ctx context.Context, p proxy.SessionParams) (s
 	return s, nil
 }
 
+func (e routeEndpoint) sessionless() bool { return false }
+
 func (e routeEndpoint) session(id string) session {
 	if s := e.Session(id); s != nil {
 		return s
@@ -62,6 +67,8 @@ func (e aggregateEndpoint) newSession(ctx context.Context, p proxy.SessionParams
 	}
 	return s, nil
 }
+
+func (e aggregateEndpoint) sessionless() bool { return e.Sessionless() }
 
 func (e aggregateEndpoint) session(id string) session {
 	if s := e.Session(id); s != nil {

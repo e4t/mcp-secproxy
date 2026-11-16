@@ -87,6 +87,8 @@ type envOptions struct {
 	// "old" (no own endpoints), and an aggregate "all" of fs (both
 	// versions), git and old at /mcp/all.
 	aggregate bool
+	// aggMembers overrides the aggregate's members.
+	aggMembers []string
 }
 
 // env is a running proxy with a test authorization server and back end.
@@ -148,10 +150,14 @@ func newEnv(t *testing.T, o envOptions) *env {
 				},
 			})
 		}
+		members := o.aggMembers
+		if members == nil {
+			members = []string{"fs", "git", "old"}
+		}
 		mainCfg["aggregates"] = []any{map[string]any{
 			"name":    "all",
 			"path":    "/mcp/all",
-			"members": []string{"fs", "git", "old"},
+			"members": members,
 			"auth":    map[string]any{"resource": aggResource, "required_scopes": []string{"mcp"}},
 		}}
 	}

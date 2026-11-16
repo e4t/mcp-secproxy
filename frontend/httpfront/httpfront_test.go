@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -276,5 +277,97 @@ func TestAggregateMixedVersions(t *testing.T) {
 				t.Errorf("resources/read: %v", err)
 			}
 		})
+	}
+}
+
+// discover sends a raw server/discover request with 2026-07-28, as a client
+// that only speaks that version does, and returns the JSON-RPC response.
+func discover(t *testing.T, hc *http.Client, url string) map[string]any {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{` +
+		`"io.modelcontextprotocol/protocolVersion":"2026-07-28",` +
+		`"io.modelcontextprotocol/clientInfo":{"name":"e2e-client","version":"1.0"},` +
+		`"io.modelcontextprotocol/clientCapabilities":{}}}}`
+	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", v2026)
+	req.Header.Set("Mcp-Method", "server/discover")
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	// The response may come as JSON or as one SSE event.
+	if i := strings.Index(string(data), "{"); i >= 0 {
+		data = data[i:]
+	}
+	if i := strings.LastIndex(string(data), "}"); i >= 0 {
+		data = data[:i+1]
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("discover response %q: %v", data, err)
+	}
+	return m
+}
+
+func TestInsistDetection(t *testing.T) {
+	e := newEnv(t, envOptions{}) // fs speaks both versions; 2025-11-25 preferred
+	hc, _ := e.httpClient(e.token(nil))
+
+	// A client that only speaks 2026-07-28 is rejected at first ...
+	m := discover(t, hc, e.url)
+	if errObj, _ := m["error"].(map[string]any); errObj == nil || errObj["code"] != float64(mcp.CodeUnsupportedProtocolVersion) {
+		t.Fatalf("first discover: %v, want an unsupported-version error", m)
+	}
+	// ... and recognised as insisting when it retries (D45).
+	m = discover(t, hc, e.url)
+	res, _ := m["result"].(map[string]any)
+	if res == nil || !slices.Contains(res["supportedVersions"].([]any), any(v2026)) {
+		t.Fatalf("retry not served with 2026-07-28: %v", m)
+	}
+	// From then on the client (identity + clientInfo.name) is offered it.
+	cs, _ := e.connect(v2026, nil)
+	if got := cs.InitializeResult().ProtocolVersion; got != v2026 {
+		t.Errorf("insisting client negotiated %q", got)
+	}
+	if got := callText(t, cs, "tool0"); got != "tool0 called" {
+		t.Errorf("tool0 = %q", got)
+	}
+}
+
+func TestDualClientFallsBack(t *testing.T) {
+	// A client that speaks both versions falls back to 2025-11-25 and is not
+	// treated as insisting on its next connection.
+	e := newEnv(t, envOptions{})
+	for range 2 {
+		cs, _ := e.connect(v2026, nil)
+		if got := cs.InitializeResult().ProtocolVersion; got != v2025 {
+			t.Fatalf("dual client negotiated %q, want the preferred %q", got, v2025)
+		}
+		cs.Close()
+	}
+}
+
+func TestSessionlessOldClient(t *testing.T) {
+	// An aggregate whose only member speaks 2026-07-28 serves old clients
+	// without a session (D62, §4.8.4).
+	e := newEnv(t, envOptions{aggregate: true, aggMembers: []string{"git"}})
+	cs, _ := e.connectTo(e.base+"/mcp/all", e.tokenFor(aggResource, nil), v2025, nil)
+	init := cs.InitializeResult()
+	if init.ProtocolVersion != v2025 || cs.ID() != "" {
+		t.Errorf("negotiated %q, session %q; want 2025-11-25 without a session", init.ProtocolVersion, cs.ID())
+	}
+	if init.Capabilities.Tools == nil || init.Capabilities.Tools.ListChanged {
+		t.Errorf("tools capability %+v: listChanged must not be announced without a session", init.Capabilities.Tools)
+	}
+	if got := callText(t, cs, "git.tool1"); got != "tool1 called" {
+		t.Errorf("git.tool1 = %q", got)
+	}
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil || len(res.Tools) != 3 {
+		t.Errorf("ListTools: %v", err)
 	}
 }

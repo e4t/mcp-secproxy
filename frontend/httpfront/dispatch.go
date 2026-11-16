@@ -17,6 +17,7 @@ import (
 	"github.com/e4t/mcp-secproxy/authz"
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
+	"github.com/e4t/mcp-secproxy/internal/insist"
 	"github.com/e4t/mcp-secproxy/proxy"
 )
 
@@ -34,6 +35,7 @@ type routeEntry struct {
 	auth        func(http.Handler) http.Handler
 	stateful    http.Handler // SDK handler for old-protocol sessions
 	stateless   http.Handler // SDK handler for 2026-07-28 requests
+	insist      *insist.Tracker
 	maxBody     int64
 	readTimeout time.Duration
 	closeMargin time.Duration
@@ -47,6 +49,7 @@ func newRouteEntry(r endpoint, path, metadataURL string, auth func(http.Handler)
 		path:        path,
 		metadataURL: metadataURL,
 		auth:        auth,
+		insist:      s.insist,
 		maxBody:     int64(cfg.HTTP.MaxRequestBody),
 		readTimeout: cfg.HTTP.ReadTimeout,
 		logger:      s.logger.With("route", r.Name()),
@@ -108,8 +111,22 @@ func (e *routeEntry) dispatch(w http.ResponseWriter, r *http.Request) {
 		pk = parseBody(body)
 	}
 
-	if r.Header.Get("MCP-Protocol-Version") >= config.ProtocolVersion20260728 {
-		e.serveStateless(w, r, info, pk)
+	version := r.Header.Get("MCP-Protocol-Version")
+	key := clientKey(info, r, pk)
+	if version >= config.ProtocolVersion20260728 {
+		e.serveStateless(w, r, info, pk, version, key)
+		return
+	}
+	if pk.method == "initialize" {
+		// A fallback to the old version clears a pending rejection (D45).
+		e.insist.FellBack(key)
+	}
+	if e.route.sessionless() {
+		// Old → new on an aggregate without old members: no session (D62).
+		if version == "" {
+			version = config.ProtocolVersion20251125
+		}
+		e.serveStateless(w, r, info, pk, version, key)
 		return
 	}
 	if r.Header.Get("Mcp-Session-Id") == "" {
@@ -170,14 +187,16 @@ func (e *routeEntry) serveSession(w http.ResponseWriter, r *http.Request, info *
 	e.serveGuarded(w, r, info, pk, e.stateful, sess.CancelRequest, nil)
 }
 
-// serveStateless handles a 2026-07-28 request (§4.7.2).
-func (e *routeEntry) serveStateless(w http.ResponseWriter, r *http.Request, info *authz.Info, pk peeked) {
+// serveStateless handles a 2026-07-28 request (§4.7.2), or a request of a
+// sessionless old client on an aggregate (D62).
+func (e *routeEntry) serveStateless(w http.ResponseWriter, r *http.Request, info *authz.Info, pk peeked, version, key string) {
 	if r.Method != http.MethodPost {
 		e.stateless.ServeHTTP(w, r) // 405
 		return
 	}
 	connID, _ := r.Context().Value(connIDKey{}).(string)
-	q, err := e.route.Stateless(r.Context(), proxy.RequestInfo{ConnID: connID, Auth: info, Method: pk.method})
+	q, err := e.route.Stateless(r.Context(), proxy.RequestInfo{ConnID: connID, Auth: info, Method: pk.method,
+		ProtocolVersion: version, ClientKey: key})
 	if err != nil {
 		var de *proxy.CredentialDeniedError
 		if errors.As(err, &de) {

@@ -20,6 +20,7 @@ import (
 	"github.com/e4t/mcp-secproxy/backend"
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
+	"github.com/e4t/mcp-secproxy/internal/insist"
 )
 
 // AggregateOptions configure an Aggregate.
@@ -41,6 +42,9 @@ type AggregateOptions struct {
 	// CloseMargin: sessions close this long before their token expires
 	// (D17, D32).
 	CloseMargin time.Duration
+	// Insist recognises clients insisting on the non-preferred version
+	// (D45); nil disables insist detection.
+	Insist *insist.Tracker
 }
 
 // Aggregate is an aggregated route: several back ends ("members") behind one
@@ -327,6 +331,14 @@ func (a *Aggregate) anyOldMember(clientVersion string) bool {
 		}
 	}
 	return false
+}
+
+// Sessionless reports whether old-protocol clients are served without a
+// session: no available member speaks an old version (old → new, D62,
+// §4.8.4).
+func (a *Aggregate) Sessionless() bool {
+	v, ok := a.clientVersion("")
+	return ok && !a.anyOldMember(v)
 }
 
 func (a *Aggregate) anyAvailable() bool {

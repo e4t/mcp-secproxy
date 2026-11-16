@@ -98,6 +98,9 @@ type TCPKeepAlive struct {
 type InsistDetection struct {
 	RetryWindow time.Duration `yaml:"retry_window"`
 	Remember    time.Duration `yaml:"remember"`
+	// MaxEntries bounds the tracker; when full, the oldest record is
+	// evicted (D62).
+	MaxEntries int `yaml:"max_entries"`
 }
 
 // Aggregate is an aggregated route: several back ends ("members") behind one
@@ -243,6 +246,7 @@ func defaultConfig() *Config {
 			InsistDetection: InsistDetection{
 				RetryWindow: 60 * time.Second,
 				Remember:    24 * time.Hour,
+				MaxEntries:  10000,
 			},
 		},
 		BackendsDir: "backends.d",

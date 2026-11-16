@@ -113,8 +113,12 @@ func TestStatelessConnectionClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs.Close()
-	ts.Client().Transport.(*http.Transport).CloseIdleConnections()
-	waitFor(t, "OnSessionClose after the connection closed", func() bool { return rec.closeCount() == 1 })
+	waitFor(t, "OnSessionClose after the connection closed", func() bool {
+		// The connection may still be busy right after Close; repeat until
+		// it is idle and closed.
+		ts.Client().Transport.(*http.Transport).CloseIdleConnections()
+		return rec.closeCount() == 1
+	})
 }
 
 func TestStatelessVersions(t *testing.T) {

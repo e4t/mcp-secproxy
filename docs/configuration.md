@@ -59,8 +59,8 @@ address (`127.0.0.1`, `::1`, `localhost`); otherwise the proxy refuses to start.
 | `tcp_keepalive` | `{idle: 30s, interval: 10s, count: 3}` | TCP keepalive probes; dead peers are detected after about a minute. |
 | `localhost_rebinding_protection` | `true` | Reject requests to a loopback listener whose `Host` header is not a loopback name (DNS rebinding). |
 | `supported_protocol_versions` | `["2026-07-28", "2025-11-25"]` | MCP versions offered to clients; only these two are allowed. |
-| `preferred_protocol_version` | `"2025-11-25"` | If a back end supports both versions, clients are steered to this one. |
-| `insist_detection` | `{retry_window: 60s, remember: 24h}` | Recognising clients that insist on the non-preferred version. **Not used yet** (milestone M3). |
+| `preferred_protocol_version` | `"2025-11-25"` | If a back end supports both versions, 2026-07-28 clients are steered to this one (unless they insist, see below). 2025-11-25 clients are always accepted directly. |
+| `insist_detection` | `{retry_window: 60s, remember: 24h, max_entries: 10000}` | Recognising 2026-07-28 clients that insist on that version while 2025-11-25 is preferred: such a client is rejected at first; if it comes back with 2026-07-28 within `retry_window` (instead of falling back), it is served with that version, and remembered for `remember` after its last request. Clients are told apart by token identity plus their self-reported name. At most `max_entries` clients are tracked; when full, the oldest record is dropped. |
 
 ### `request_state`
 
@@ -116,8 +116,9 @@ How aggregates behave:
   otherwise in the other one. A 2025-11-25 client gets a session if at least one member speaks
   2025-11-25; members that speak only 2026-07-28 then run inside the session without sampling,
   elicitation and roots. 2026-07-28 is offered to clients if it is preferred or no member speaks
-  2025-11-25; otherwise such clients fall back to 2025-11-25. Old-only clients cannot use an
-  aggregate whose members all speak only 2026-07-28 yet.
+  2025-11-25; otherwise such clients fall back to 2025-11-25 unless they insist. If no member
+  speaks 2025-11-25, 2025-11-25 clients are served **without a session**: each request stands
+  alone, there is no GET stream, and no change notifications are announced.
 - **A member that ends** during a 2025-11-25 session drains the session: lists become empty,
   new requests get error -31004, and the session closes when its pending requests have finished;
   the client then starts a new session. For 2026-07-28 clients the member is restarted with the

@@ -21,6 +21,7 @@ import (
 	"github.com/e4t/mcp-secproxy/backend"
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
+	"github.com/e4t/mcp-secproxy/internal/insist"
 )
 
 // Errors returned by NewSession; the front end maps them to HTTP responses.
@@ -60,6 +61,9 @@ type RouteOptions struct {
 	// CloseMargin: sessions close this long before their token expires
 	// (D17, D32).
 	CloseMargin time.Duration
+	// Insist recognises clients insisting on the non-preferred version
+	// (D45); nil disables insist detection.
+	Insist *insist.Tracker
 }
 
 // Route is a single-back-end route: one MCP endpoint backed by one back end

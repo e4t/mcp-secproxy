@@ -75,7 +75,7 @@ func (a *Aggregate) Stateless(ctx context.Context, info RequestInfo) (*Stateless
 		}
 		switch v := b.checkCredential(ctx, info.Auth, nil); v.Action {
 		case inspect.Allow:
-			return b.newRequest(ctx, info.Method), nil
+			return b.newRequest(ctx, info), nil
 		case inspect.Terminate:
 			b.close(errors.New("inspector terminated the back end on a credential update"))
 			if attempt == 0 {
@@ -108,7 +108,7 @@ func (a *Aggregate) binding(key string, info RequestInfo) *aggBinding {
 			filterHidden:    cacheFilterHidden(a.opts.Cache),
 			ins:             a.opts.Inspector,
 			logger:          a.opts.Logger.With("binding", id),
-			protocolVersion: config.ProtocolVersion20260728,
+			protocolVersion: bindingVersion(info),
 		},
 		agg:     a,
 		key:     key,
@@ -123,6 +123,30 @@ func (a *Aggregate) binding(key string, info RequestInfo) *aggBinding {
 	}
 	a.bindings[key] = b
 	return b
+}
+
+// bindingVersion is the protocol version toward the client of a new binding:
+// 2026-07-28, or the old version of a sessionless old client (D62).
+func bindingVersion(info RequestInfo) string {
+	if info.oldClient() {
+		return info.ProtocolVersion
+	}
+	return config.ProtocolVersion20260728
+}
+
+// withoutNotifications returns caps without listChanged and subscribe.
+func withoutNotifications(caps *mcp.ServerCapabilities) *mcp.ServerCapabilities {
+	c := *caps
+	if c.Tools != nil {
+		c.Tools = &mcp.ToolCapabilities{}
+	}
+	if c.Prompts != nil {
+		c.Prompts = &mcp.PromptCapabilities{}
+	}
+	if c.Resources != nil {
+		c.Resources = &mcp.ResourceCapabilities{}
+	}
+	return &c
 }
 
 // statelessCatalogFor returns a member's cached catalog in the version used
@@ -158,11 +182,11 @@ func (a *Aggregate) ConnectionClosed(connID string) {
 }
 
 // statelessVersions returns the versions offered to stateless requests (D45,
-// §4.8.5): 2026-07-28 if it is preferred or no member speaks an old version
-// — otherwise a dual-capable client falls back to initialize and gets a
-// session (insist detection: M3) —, plus the old versions if a member speaks
-// one.
-func (a *Aggregate) statelessVersions() []string {
+// D62, §4.8.5). If a member speaks an old version: the old versions, and
+// 2026-07-28 if it is preferred or the client insists on it — otherwise a
+// dual-capable client falls back to initialize and gets a session. If no
+// member does: 2026-07-28, and the old versions for sessionless old clients.
+func (a *Aggregate) statelessVersions(clientKey string) []string {
 	hasOld := false
 	for _, name := range a.opts.Members {
 		e := a.opts.Cache.Get(name)
@@ -175,10 +199,10 @@ func (a *Aggregate) statelessVersions() []string {
 			}
 		}
 	}
+	offerNew := !hasOld || a.opts.Preferred == config.ProtocolVersion20260728 || a.opts.Insist.Offer(clientKey)
 	var out []string
 	for _, v := range a.opts.Allowed {
-		isNew := v >= config.ProtocolVersion20260728
-		if isNew && (a.opts.Preferred == v || !hasOld) || !isNew && hasOld {
+		if v < config.ProtocolVersion20260728 || offerNew {
 			out = append(out, v)
 		}
 	}
@@ -302,21 +326,32 @@ func (b *aggBinding) cancel(id string) {
 }
 
 // newRequest builds the per-request front server from the merged cache.
-func (b *aggBinding) newRequest(ctx context.Context, method string) *StatelessRequest {
+func (b *aggBinding) newRequest(ctx context.Context, ri RequestInfo) *StatelessRequest {
 	a := b.agg
+	method := ri.Method
 	cat := a.statelessCat.Load()
 	opts := &mcp.ServerOptions{
 		Capabilities:              aggregateFrontCapabilities(cat.Capabilities),
-		SupportedProtocolVersions: a.statelessVersions(),
+		SupportedProtocolVersions: a.statelessVersions(ri.ClientKey),
 		Logger:                    b.logger,
+	}
+	oldClient := ri.oldClient()
+	if oldClient {
+		// Without a session and a GET stream, change notifications cannot
+		// reach an old client: neither listChanged nor subscribe (§4.8.4).
+		opts.Capabilities = withoutNotifications(opts.Capabilities)
 	}
 	info := &mcp.Implementation{Name: a.opts.Name, Title: a.opts.Title, Version: cat.ServerInfo.Version}
 	if presentsServer(method) {
 		// Instructions and serverInfo as presented to this client (D50).
-		shown := buildAggregateCatalog(a.identity(), b.presentMembers(ctx, cat.members, "server/discover"))
+		presentAs := "server/discover"
+		if oldClient {
+			presentAs = "initialize"
+		}
+		shown := buildAggregateCatalog(a.identity(), b.presentMembers(ctx, cat.members, presentAs))
 		opts.Instructions, info = shown.Instructions, shown.ServerInfo
 	}
-	if c := cat.Capabilities.Resources; c != nil && c.Subscribe {
+	if c := cat.Capabilities.Resources; c != nil && c.Subscribe && !oldClient {
 		opts.SubscribeHandler = b.subscribe
 		opts.UnsubscribeHandler = b.unsubscribe
 	}

@@ -43,6 +43,18 @@ type RequestInfo struct {
 	// for subscriptions/listen (or an unknown method) the listen mirror is
 	// prepared before the SDK attaches the request (see newStatelessRequest).
 	Method string
+	// ProtocolVersion is the request's protocol version (MCP-Protocol-Version;
+	// 2025-11-25 for sessionless old clients on aggregates, D62).
+	ProtocolVersion string
+	// ClientKey identifies the client for insist detection (D45): client
+	// identity plus self-reported client name; empty if unknown.
+	ClientKey string
+}
+
+// oldClient reports whether the request uses an old protocol version (the
+// sessionless old → new mode on aggregates, D62).
+func (info RequestInfo) oldClient() bool {
+	return info.ProtocolVersion != "" && info.ProtocolVersion < config.ProtocolVersion20260728
 }
 
 // StatelessRequest is the proxy's handling of one stateless request: a fresh
@@ -163,7 +175,7 @@ func (r *Route) Stateless(ctx context.Context, info RequestInfo) (*StatelessRequ
 		}
 		switch v := b.checkCredential(ctx, info.Auth, nil); v.Action {
 		case inspect.Allow:
-			return r.newStatelessRequest(ctx, entry, b, info.Method), nil
+			return r.newStatelessRequest(ctx, entry, b, info), nil
 		case inspect.Terminate:
 			// The old back end ends; the request is served by a fresh one
 			// under the new credential.
@@ -337,9 +349,9 @@ func (b *binding) markClosed() (*backend.Instance, map[*listenServer]struct{}) {
 
 // statelessVersions returns the versions offered to a stateless request
 // (D21, D45): those the back end supports; if it supports both generations
-// and the preferred version is the old one, 2026-07-28 is not offered, so
-// the client falls back to initialize (insist detection: M3).
-func (r *Route) statelessVersions(e *backend.Entry) []string {
+// and the preferred version is the old one, 2026-07-28 is offered only to a
+// client that insists on it (§4.8.5) — others fall back to initialize.
+func (r *Route) statelessVersions(e *backend.Entry, clientKey string) []string {
 	var out []string
 	for _, v := range r.opts.Allowed {
 		if slices.Contains(e.Result.Supported, v) {
@@ -347,14 +359,15 @@ func (r *Route) statelessVersions(e *backend.Entry) []string {
 		}
 	}
 	hasNew := slices.Contains(out, config.ProtocolVersion20260728)
-	if hasNew && len(out) > 1 && r.opts.Preferred != config.ProtocolVersion20260728 {
+	if hasNew && len(out) > 1 && r.opts.Preferred != config.ProtocolVersion20260728 && !r.opts.Insist.Offer(clientKey) {
 		out = slices.DeleteFunc(out, func(v string) bool { return v == config.ProtocolVersion20260728 })
 	}
 	return out
 }
 
 // newStatelessRequest builds the per-request front server from the cache.
-func (r *Route) newStatelessRequest(ctx context.Context, e *backend.Entry, b *binding, method string) *StatelessRequest {
+func (r *Route) newStatelessRequest(ctx context.Context, e *backend.Entry, b *binding, info RequestInfo) *StatelessRequest {
+	method := info.Method
 	cat := e.Catalog(config.ProtocolVersion20260728)
 	if cat == nil {
 		cat = e.Catalog(e.Result.Supported[0])
@@ -362,7 +375,7 @@ func (r *Route) newStatelessRequest(ctx context.Context, e *backend.Entry, b *bi
 	cfg := e.Backend.Config()
 	opts := &mcp.ServerOptions{
 		Capabilities:              frontCapabilities(cat.Capabilities),
-		SupportedProtocolVersions: r.statelessVersions(e),
+		SupportedProtocolVersions: r.statelessVersions(e, info.ClientKey),
 		Logger:                    b.logger,
 	}
 	if presentsServer(method) {
@@ -373,11 +386,11 @@ func (r *Route) newStatelessRequest(ctx context.Context, e *backend.Entry, b *bi
 		opts.SubscribeHandler = q.subscribe
 		opts.UnsubscribeHandler = q.unsubscribe
 	}
-	info := cat.ServerInfo
-	if info == nil {
-		info = &mcp.Implementation{Name: cfg.Name}
+	impl := cat.ServerInfo
+	if impl == nil {
+		impl = &mcp.Implementation{Name: cfg.Name}
 	}
-	q.Server = mcp.NewServer(info, opts)
+	q.Server = mcp.NewServer(impl, opts)
 	q.Server.AddReceivingMiddleware(q.middleware)
 	q.Server.AddSendingMiddleware(q.sendingMiddleware)
 	q.prepareListen(method)
@@ -440,8 +453,12 @@ func (q *StatelessRequest) middleware(next mcp.MethodHandler) mcp.MethodHandler 
 }
 
 // metaClientInfo returns the client's self-reported implementation from the
-// request's _meta (2026-07-28), or nil.
+// request's _meta (2026-07-28) or initialize params (sessionless old clients,
+// D62), or nil.
 func metaClientInfo(req mcp.Request) *mcp.Implementation {
+	if p, ok := req.GetParams().(*mcp.InitializeParams); ok && p != nil && p.ClientInfo != nil {
+		return p.ClientInfo
+	}
 	v, ok := meta(req.GetParams())["io.modelcontextprotocol/clientInfo"]
 	if !ok {
 		return nil

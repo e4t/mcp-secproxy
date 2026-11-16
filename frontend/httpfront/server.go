@@ -27,6 +27,7 @@ import (
 	"github.com/e4t/mcp-secproxy/backend"
 	"github.com/e4t/mcp-secproxy/inspect"
 	"github.com/e4t/mcp-secproxy/internal/config"
+	"github.com/e4t/mcp-secproxy/internal/insist"
 	"github.com/e4t/mcp-secproxy/proxy"
 )
 
@@ -41,6 +42,7 @@ type Server struct {
 
 	cfg      atomic.Pointer[config.Config]
 	verifier authz.TokenVerifier // nil if auth is disabled
+	insist   *insist.Tracker
 	keys     *authz.JWKSProvider
 
 	mu         sync.Mutex
@@ -93,6 +95,8 @@ func New(cfg *config.Config, ins inspect.Inspector, logger *slog.Logger, opts ..
 		ready:      make(chan struct{}),
 	}
 	s.cfg.Store(cfg)
+	id := cfg.HTTP.InsistDetection
+	s.insist = insist.New(id.RetryWindow, id.Remember, id.MaxEntries)
 	s.table.Store(&routingTable{routes: map[string]*routeEntry{}, metadata: map[string]http.Handler{}})
 	s.cache = backend.NewCache(cfg.Backends, backend.CacheOptions{
 		Allowed:   newestFirst(cfg.HTTP.SupportedProtocolVersions),
@@ -264,6 +268,7 @@ func (s *Server) rebuild() {
 				Preferred:   cfg.HTTP.PreferredProtocolVersion,
 				GracePeriod: cfg.HTTP.GracePeriod,
 				CloseMargin: s.closeMargin(cfg),
+				Insist:      s.insist,
 			})
 			s.routes[name] = r
 		}
@@ -297,6 +302,7 @@ func (s *Server) rebuild() {
 				Preferred:   cfg.HTTP.PreferredProtocolVersion,
 				GracePeriod: cfg.HTTP.GracePeriod,
 				CloseMargin: s.closeMargin(cfg),
+				Insist:      s.insist,
 			})}
 			s.aggregates[ac.Name] = st
 		}

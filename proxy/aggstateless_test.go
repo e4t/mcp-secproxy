@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/e4t/mcp-secproxy/internal/insist"
 	"github.com/e4t/mcp-secproxy/internal/testbackend"
 )
 
@@ -89,8 +90,12 @@ func TestAggregateStateless(t *testing.T) {
 	}
 
 	cs.Close()
-	ts.Client().Transport.(*http.Transport).CloseIdleConnections()
-	waitFor(t, "OnSessionClose after the connection closed", func() bool { return rec.closeCount() == 1 })
+	waitFor(t, "OnSessionClose after the connection closed", func() bool {
+		// The connection may still be busy right after Close; repeat until
+		// it is idle and closed.
+		ts.Client().Transport.(*http.Transport).CloseIdleConnections()
+		return rec.closeCount() == 1
+	})
 }
 
 func TestAggregateStatelessVersions(t *testing.T) {
@@ -100,13 +105,13 @@ func TestAggregateStatelessVersions(t *testing.T) {
 	if got := connectStateless(t, statelessServer(t, a), v2026, nil).InitializeResult().ProtocolVersion; got != v2025 {
 		t.Errorf("old member, 2025-11-25 preferred: negotiated %q", got)
 	}
-	if got := a.statelessVersions(); !slices.Equal(got, []string{v2025}) {
+	if got := a.statelessVersions(""); !slices.Equal(got, []string{v2025}) {
 		t.Errorf("offered %v", got)
 	}
 	// Every member speaks only 2026-07-28: it is offered.
 	a = newTestAggregate(t, nil, testMember{"fs", newOnly}, testMember{"git", newOnly})
-	if got := a.statelessVersions(); !slices.Equal(got, []string{v2026}) {
-		t.Errorf("all-new members: offered %v", got)
+	if got := a.statelessVersions(""); !slices.Equal(got, []string{v2026, v2025}) {
+		t.Errorf("all-new members: offered %v (2025-11-25 for sessionless old clients)", got)
 	}
 }
 
@@ -187,5 +192,29 @@ func TestAggregateStatelessListen(t *testing.T) {
 	}
 	if !slices.Contains(toolNames(t, cs), "git.tool2") {
 		t.Error("git.tool2 not listed after the change")
+	}
+}
+
+func TestInsistingClientOffered(t *testing.T) {
+	tracker := insist.New(time.Minute, time.Hour, 100)
+	route := newTestRoute(t, nil, nil, func(o *RouteOptions) { o.Insist = tracker })
+	e := route.opts.Cache.Get("fs")
+	if got := route.statelessVersions(e, "k"); !slices.Equal(got, []string{v2025}) {
+		t.Errorf("first request: offered %v", got)
+	}
+	if got := route.statelessVersions(e, "k"); !slices.Equal(got, bothVersions) {
+		t.Errorf("retry: offered %v, want both (insisting)", got)
+	}
+	if got := route.statelessVersions(e, "other"); !slices.Equal(got, []string{v2025}) {
+		t.Errorf("other client: offered %v", got)
+	}
+
+	a := newTestAggregate(t, nil, testMember{"fs", nil}, testMember{"git", oldOnly})
+	a.opts.Insist = tracker
+	if got := a.statelessVersions("k"); !slices.Equal(got, bothVersions) {
+		t.Errorf("aggregate, insisting client: offered %v", got)
+	}
+	if got := a.statelessVersions("x"); !slices.Equal(got, []string{v2025}) {
+		t.Errorf("aggregate, first request: offered %v", got)
 	}
 }

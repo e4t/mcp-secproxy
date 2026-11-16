@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/e4t/mcp-secproxy/authz"
 )
 
 // peeked is what the dispatcher needs to know about a POST body.
@@ -55,6 +58,45 @@ func parseBody(body []byte) peeked {
 		return peeked{}
 	}
 	return peeked{method: m.Method, id: m.ID, params: m.Params}
+}
+
+// clientName returns the client's self-reported name from initialize params
+// or from the _meta of a 2026-07-28 request, or "".
+func clientName(pk peeked) string {
+	var p struct {
+		ClientInfo *struct {
+			Name string `json:"name"`
+		} `json:"clientInfo"`
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if len(pk.params) == 0 || json.Unmarshal(pk.params, &p) != nil {
+		return ""
+	}
+	if p.ClientInfo != nil {
+		return p.ClientInfo.Name
+	}
+	var ci struct {
+		Name string `json:"name"`
+	}
+	json.Unmarshal(p.Meta["io.modelcontextprotocol/clientInfo"], &ci)
+	return ci.Name
+}
+
+// clientKey identifies a client for insist detection (D45): the verified
+// client identity plus the self-reported client name; with authorization
+// disabled (debugging only) the remote address takes the identity's place.
+func clientKey(info *authz.Info, r *http.Request, pk peeked) string {
+	var id string
+	if info != nil {
+		id = info.Identity().Key()
+	} else {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		id = "addr:" + host
+	}
+	return id + "\x00" + clientName(pk)
 }
 
 // idString returns the request id in the form the SDK reports it (the raw
