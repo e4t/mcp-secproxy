@@ -102,7 +102,9 @@ aggregates:
 ```
 
 All settings are described in the [configuration reference](docs/configuration.md); a commented
-example is in [`examples/`](examples).
+example is in [`examples/`](examples). The [testing guide](docs/testing-guide.md) walks through
+a first setup with an existing MCP server — directly on localhost without TLS and OAuth, then
+with TLS and Keycloak.
 
 ## How it works
 
