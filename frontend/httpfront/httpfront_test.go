@@ -371,3 +371,23 @@ func TestSessionlessOldClient(t *testing.T) {
 		t.Errorf("ListTools: %v", err)
 	}
 }
+
+// TestRebuildKeepsSessions: rebuilding the routing table — on SIGHUP, or on
+// every catalog update (list_changed, cache_ttl) — must not lose the
+// sessions held by the SDK's HTTP handler.
+func TestRebuildKeepsSessions(t *testing.T) {
+	e := newEnv(t, envOptions{aggregate: true})
+	cs, _ := e.connect(v2025, nil)
+	agg, _ := e.connectTo(e.base+"/mcp/all", e.tokenFor(aggResource, nil), v2025, nil)
+
+	if err := e.srv.Reload(e.srv.config()); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.rebuild() // as on a cache update
+	if got := callText(t, cs, "tool0"); got != "tool0 called" {
+		t.Errorf("route session after rebuild: %q", got)
+	}
+	if got := callText(t, agg, "fs.tool1"); got != "tool1 called" {
+		t.Errorf("aggregate session after rebuild: %q", got)
+	}
+}

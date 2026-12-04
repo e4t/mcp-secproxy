@@ -29,11 +29,12 @@ func (s *Server) startMetrics(ctx context.Context, cfg *config.Config) (*http.Se
 		return nil, fmt.Errorf("metrics listen: %w", err)
 	}
 	if m.TLS.Enabled {
-		tc, err := metricsTLS(cfg)
+		tc, cert, err := metricsTLS(cfg)
 		if err != nil {
 			ln.Close()
 			return nil, err
 		}
+		s.metricsCert.Store(cert)
 		ln = tls.NewListener(ln, tc)
 	}
 	srv := &http.Server{
@@ -54,30 +55,30 @@ func (s *Server) startMetrics(ctx context.Context, cfg *config.Config) (*http.Se
 	return srv, nil
 }
 
-func metricsTLS(cfg *config.Config) (*tls.Config, error) {
+func metricsTLS(cfg *config.Config) (*tls.Config, *certificate, error) {
 	m := cfg.Metrics
-	cert, err := tls.LoadX509KeyPair(m.TLS.Cert, m.TLS.Key)
+	cert, err := loadCertificate(m.TLS.Cert, m.TLS.Key)
 	if err != nil {
-		return nil, fmt.Errorf("loading the metrics TLS certificate: %w", err)
+		return nil, nil, fmt.Errorf("metrics listener: %w", err)
 	}
-	tc := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+	tc := &tls.Config{GetCertificate: cert.get, MinVersion: tls.VersionTLS13}
 	if cfg.TLS.MinVersion == "1.2" {
 		tc.MinVersion = tls.VersionTLS12
 	}
 	if m.Auth.ClientCA != "" {
 		data, err := os.ReadFile(m.Auth.ClientCA)
 		if err != nil {
-			return nil, fmt.Errorf("metrics.auth.client_ca: %w", err)
+			return nil, nil, fmt.Errorf("metrics.auth.client_ca: %w", err)
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(data) {
-			return nil, fmt.Errorf("metrics.auth.client_ca: no certificates in %s", m.Auth.ClientCA)
+			return nil, nil, fmt.Errorf("metrics.auth.client_ca: no certificates in %s", m.Auth.ClientCA)
 		}
 		// Verified if presented; whether one is required depends on the
 		// bearer alternative (metricsHandler).
 		tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
 	}
-	return tc, nil
+	return tc, cert, nil
 }
 
 // MetricsAddr returns the metrics listener's address, or nil.

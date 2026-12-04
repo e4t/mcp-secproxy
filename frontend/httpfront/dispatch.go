@@ -44,7 +44,46 @@ type routeEntry struct {
 	logger      *slog.Logger
 }
 
-func newRouteEntry(r endpoint, path, metadataURL string, auth func(http.Handler) http.Handler, s *Server) *routeEntry {
+// sdkHandlers are the SDK's HTTP handlers of a route. The stateful handler
+// keeps the route's sessions, so the handlers must outlive rebuilds of the
+// routing table (cache updates, SIGHUP); otherwise open sessions would get
+// "session not found".
+type sdkHandlers struct {
+	stateful  http.Handler // old-protocol sessions
+	stateless http.Handler // 2026-07-28 requests
+}
+
+func newSDKHandlers(cfg *config.Config, logger *slog.Logger) *sdkHandlers {
+	maxBody := int64(cfg.HTTP.MaxRequestBody)
+	return &sdkHandlers{
+		stateful: mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
+			if sess, ok := req.Context().Value(sessionKey{}).(session); ok {
+				return sess.Server()
+			}
+			return nil
+		}, &mcp.StreamableHTTPOptions{
+			// Replays messages on GET streams re-opened after a cut (§6.1).
+			EventStore:                 mcp.NewMemoryEventStore(nil),
+			MaxRequestBodyBytes:        maxBody,
+			DisableLocalhostProtection: !cfg.HTTP.LocalhostRebindingProtection,
+			Logger:                     logger,
+		}),
+		stateless: mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
+			if q, ok := req.Context().Value(statelessKey{}).(*proxy.StatelessRequest); ok {
+				return q.Server
+			}
+			return nil
+		}, &mcp.StreamableHTTPOptions{
+			Stateless:                    true,
+			PropagateRequestCancellation: true,
+			MaxRequestBodyBytes:          maxBody,
+			DisableLocalhostProtection:   !cfg.HTTP.LocalhostRebindingProtection,
+			Logger:                       logger,
+		}),
+	}
+}
+
+func newRouteEntry(r endpoint, h *sdkHandlers, path, metadataURL string, auth func(http.Handler) http.Handler, s *Server) *routeEntry {
 	cfg := s.config()
 	e := &routeEntry{
 		route:       r,
@@ -60,30 +99,7 @@ func newRouteEntry(r endpoint, path, metadataURL string, auth func(http.Handler)
 	if cfg.Auth.Enabled {
 		e.closeMargin = cfg.Auth.CloseMargin
 	}
-	e.stateful = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
-		if sess, ok := req.Context().Value(sessionKey{}).(session); ok {
-			return sess.Server()
-		}
-		return nil
-	}, &mcp.StreamableHTTPOptions{
-		// Replays messages on GET streams re-opened after a cut (§6.1).
-		EventStore:                 mcp.NewMemoryEventStore(nil),
-		MaxRequestBodyBytes:        e.maxBody,
-		DisableLocalhostProtection: !cfg.HTTP.LocalhostRebindingProtection,
-		Logger:                     e.logger,
-	})
-	e.stateless = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
-		if q, ok := req.Context().Value(statelessKey{}).(*proxy.StatelessRequest); ok {
-			return q.Server
-		}
-		return nil
-	}, &mcp.StreamableHTTPOptions{
-		Stateless:                    true,
-		PropagateRequestCancellation: true,
-		MaxRequestBodyBytes:          e.maxBody,
-		DisableLocalhostProtection:   !cfg.HTTP.LocalhostRebindingProtection,
-		Logger:                       e.logger,
-	})
+	e.stateful, e.stateless = h.stateful, h.stateless
 	return e
 }
 

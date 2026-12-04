@@ -130,6 +130,16 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
 
 Clients must trust it (e.g. `curl --cacert tls.crt`, or add it to the system's trust store).
 
+The proxy runs as an unprivileged user; it only needs to read the key, e.g.:
+
+```sh
+chown root:mcp-secproxy tls.key && chmod 0640 tls.key
+```
+
+After a renewal (e.g. in a certbot deploy hook, which must keep owner and mode), run
+`systemctl reload mcp-secproxy` or send `SIGHUP`: new connections get the new certificate, and
+open sessions continue.
+
 ### Keycloak
 
 Keycloak must be reachable over **https** (the proxy accepts only `https` issuers). If its

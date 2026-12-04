@@ -116,6 +116,7 @@ type env struct {
 	issuer *testissuer.Issuer
 	rec    *recorder
 	pool   *x509.CertPool
+	dir    string // configuration directory with tls.crt and tls.key
 	done   chan error
 }
 
@@ -198,7 +199,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &env{t: t, srv: srv, issuer: ti, rec: rec, pool: pool, done: make(chan error, 1)}
+	e := &env{t: t, srv: srv, issuer: ti, rec: rec, pool: pool, dir: dir, done: make(chan error, 1)}
 	go func() { e.done <- srv.Run(ctx) }()
 	select {
 	case <-srv.Ready():

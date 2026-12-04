@@ -60,9 +60,14 @@ mcp-secproxy -config /etc/mcp-secproxy/secproxy.yaml
 | `-insecure-no-tls` | Disable TLS — for debugging, on loopback addresses only. |
 | `-insecure-no-auth` | Disable authorization — for debugging, on loopback addresses only. |
 
-Signals: `SIGHUP` reloads the configuration (back ends are re-probed; listener, TLS and
-authorization settings need a restart); `SIGINT`/`SIGTERM` shut down, closing all sessions and
-back-end processes.
+Signals: `SIGHUP` reloads the configuration and re-reads the TLS certificates and keys (back
+ends are re-probed; running sessions continue; other listener, TLS and authorization settings
+need a restart); `SIGINT`/`SIGTERM` shut down, closing all sessions and back-end processes.
+
+The proxy needs no root privileges: run it as an unprivileged system user that can read its
+configuration and TLS key (e.g. key owned by `root:mcp-secproxy`, mode `0640`). After a
+certificate renewal, send `SIGHUP` (`systemctl reload`) — new connections get the new
+certificate, open sessions are kept. Back ends run as the proxy's user.
 
 ### Minimal configuration
 

@@ -53,10 +53,15 @@ type Server struct {
 	mu         sync.Mutex
 	routes     map[string]*proxy.Route // by back-end name
 	aggregates map[string]*aggregateState
+	handlers   map[endpoint]*sdkHandlers // per route or aggregate, kept across rebuilds
 	table      atomic.Pointer[routingTable]
 
 	conns   sync.Map // net.Conn → connection ID
 	connSeq atomic.Uint64
+
+	// Certificates of the main and the metrics listener, re-read on
+	// SIGHUP (nil without TLS).
+	mainCert, metricsCert atomic.Pointer[certificate]
 
 	ready       chan struct{} // closed when the listener accepts connections
 	addr        atomic.Value  // net.Addr of the listener
@@ -101,6 +106,7 @@ func New(cfg *config.Config, ins inspect.Inspector, logger *slog.Logger, opts ..
 		metrics:    m,
 		routes:     map[string]*proxy.Route{},
 		aggregates: map[string]*aggregateState{},
+		handlers:   map[endpoint]*sdkHandlers{},
 		ready:      make(chan struct{}),
 	}
 	s.cfg.Store(cfg)
@@ -223,19 +229,20 @@ func (s *Server) listen(ctx context.Context, cfg *config.Config) (net.Listener, 
 	if !cfg.TLS.Enabled {
 		return ln, nil
 	}
-	cert, err := tls.LoadX509KeyPair(cfg.TLS.Cert, cfg.TLS.Key)
+	cert, err := loadCertificate(cfg.TLS.Cert, cfg.TLS.Key)
 	if err != nil {
 		ln.Close()
-		return nil, fmt.Errorf("loading TLS certificate: %w", err)
+		return nil, err
 	}
+	s.mainCert.Store(cert)
 	minVersion := uint16(tls.VersionTLS13)
 	if cfg.TLS.MinVersion == "1.2" {
 		minVersion = tls.VersionTLS12
 	}
 	return tls.NewListener(ln, &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   minVersion,
-		NextProtos:   []string{"h2", "http/1.1"},
+		GetCertificate: cert.get,
+		MinVersion:     minVersion,
+		NextProtos:     []string{"h2", "http/1.1"},
 	}), nil
 }
 
@@ -250,12 +257,29 @@ func (s *Server) Addr() net.Addr {
 
 // Reload applies a new configuration (SIGHUP): back ends are re-read and
 // re-probed, routes of new back ends are added and routes of removed back
-// ends retired; running sessions continue. Listener, TLS and authorization
-// settings take effect after a restart.
+// ends retired; TLS certificates and keys are read again (e.g. after a
+// renewal); running sessions continue. Other listener, TLS and
+// authorization settings take effect after a restart. A certificate that
+// cannot be read is reported, and the current one stays in use.
 func (s *Server) Reload(cfg *config.Config) error {
 	s.cfg.Store(cfg)
 	s.cache.Replace(context.Background(), cfg.Backends)
 	s.rebuild()
+	var errs []error
+	if c := s.mainCert.Load(); c != nil && cfg.TLS.Enabled {
+		errs = append(errs, s.reloadCertificate("main", c, cfg.TLS.Cert, cfg.TLS.Key))
+	}
+	if c := s.metricsCert.Load(); c != nil && cfg.Metrics.TLS.Enabled {
+		errs = append(errs, s.reloadCertificate("metrics", c, cfg.Metrics.TLS.Cert, cfg.Metrics.TLS.Key))
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Server) reloadCertificate(listener string, c *certificate, certFile, keyFile string) error {
+	if err := c.reload(certFile, keyFile); err != nil {
+		return fmt.Errorf("%s listener, keeping the current certificate: %w", listener, err)
+	}
+	s.logger.Info("TLS certificate reloaded", append([]any{"listener", listener}, c.describe()...)...)
 	return nil
 }
 
@@ -268,6 +292,7 @@ func (s *Server) rebuild() {
 	defer s.mu.Unlock()
 	t := &routingTable{routes: map[string]*routeEntry{}, metadata: map[string]http.Handler{}}
 	seen := map[string]bool{}
+	used := map[endpoint]bool{}
 	for _, e := range s.cache.Entries() {
 		b := e.Backend.Config()
 		ns := e.Namespace
@@ -297,7 +322,8 @@ func (s *Server) rebuild() {
 			s.routes[name] = r
 		}
 		path := "/mcp/" + ns
-		t.routes[path] = newRouteEntry(routeEndpoint{r}, path, b.Auth.ResourceMetadataURL, s.routeAuth(cfg, t, name, b.Auth), s)
+		ep := routeEndpoint{r}
+		t.routes[path] = newRouteEntry(ep, s.handlersFor(ep, used), path, b.Auth.ResourceMetadataURL, s.routeAuth(cfg, t, name, b.Auth), s)
 	}
 	for name, r := range s.routes {
 		if !seen[name] {
@@ -332,7 +358,8 @@ func (s *Server) rebuild() {
 			})}
 			s.aggregates[ac.Name] = st
 		}
-		t.routes[ac.Path] = newRouteEntry(aggregateEndpoint{st.agg}, ac.Path, ac.Auth.ResourceMetadataURL, s.routeAuth(cfg, t, ac.Name, ac.Auth), s)
+		ep := aggregateEndpoint{st.agg}
+		t.routes[ac.Path] = newRouteEntry(ep, s.handlersFor(ep, used), ac.Path, ac.Auth.ResourceMetadataURL, s.routeAuth(cfg, t, ac.Name, ac.Auth), s)
 	}
 	for name, st := range s.aggregates {
 		if !seen[name] {
@@ -340,7 +367,24 @@ func (s *Server) rebuild() {
 			delete(s.aggregates, name)
 		}
 	}
+	for ep := range s.handlers {
+		if !used[ep] {
+			delete(s.handlers, ep) // retired route or aggregate
+		}
+	}
 	s.table.Store(t)
+}
+
+// handlersFor returns the SDK handlers of a route or aggregate, creating them
+// on first use (s.mu held).
+func (s *Server) handlersFor(ep endpoint, used map[endpoint]bool) *sdkHandlers {
+	used[ep] = true
+	h := s.handlers[ep]
+	if h == nil {
+		h = newSDKHandlers(s.config(), s.logger.With("route", ep.Name()))
+		s.handlers[ep] = h
+	}
+	return h
 }
 
 // routeAuth returns the authorization middleware of a route and registers

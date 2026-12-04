@@ -9,8 +9,11 @@ Durations are written as Go durations (`500ms`, `30s`, `5m`, `1h`); sizes as a n
 or with a unit (`512KiB`, `4MiB`, `1GiB`, or decimal `KB`, `MB`, `GB`).
 
 `SIGHUP` re-reads all files: back ends are re-probed, added back ends and aggregates get
-endpoints, removed or changed ones are retired (running sessions continue). Listener, TLS and authorization settings take
-effect after a restart.
+endpoints, removed or changed ones are retired (running sessions continue). TLS certificates and
+keys (`tls.cert`/`tls.key`, `metrics.tls.cert`/`metrics.tls.key`) are read again, so a renewed
+certificate is used for new connections without a restart; if the files cannot be read (e.g. a
+renewal is only half done), the error is logged and the current certificate stays in use. Other
+listener, TLS and authorization settings take effect after a restart.
 
 ## Main file
 
